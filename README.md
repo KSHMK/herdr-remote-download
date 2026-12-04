@@ -2,9 +2,11 @@
 
 Cmd-click a file path in a remote Herdr terminal (Ctrl-click on Linux or Windows) to open the file on this computer or save a copy. Local terminal links continue to use Herdr’s native opener.
 
+![Remote file click popup in Herdr showing Open locally, Save to folder, and Copy remote path](preview.png)
+
 ## Install with an AI agent
 
-Point the agent to [AGENTS.md](AGENTS.md) on the computer running the Herdr desktop window. It covers host identification, WSL, prerequisites, personal layouts and a real download check. From this checkout, use the command for your client.
+Use [AGENTS.md](AGENTS.md) to install and verify the mod on the computer running the Herdr desktop window. [RECIPE.md](RECIPE.md) describes the popup, browser and transfer behavior. From this checkout, use the command for your client.
 
 Windows PowerShell:
 

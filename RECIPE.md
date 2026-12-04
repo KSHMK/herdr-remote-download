@@ -1,0 +1,35 @@
+# Herdr Remote Download
+
+When a remote command prints the path to a report, Cmd-click it in Herdr (Ctrl-click on Windows or Linux) to open the report on your desktop or save a local copy.
+
+![Remote file click popup in Herdr showing Open locally, Save to folder, and Copy remote path](preview.png)
+
+## What you see
+
+A 300 × 152 popup opens at the pointer. The filename appears in muted text above **Open locally**, **Save to folder…** and **Copy remote path**. Long names shorten in the middle so the extension stays visible.
+
+The **Remote Files Browser** opens beside the focused terminal and follows its folder. File rows and the preview header both offer Open and Save. UTF-8 text up to 256 KiB opens in a read-only preview. Binary and larger files show a card with their size.
+
+## How it behaves
+
+Open locally fetches a fresh copy into a cache keyed by machine and path. A PDF opens in the desktop viewer. Executables and unknown formats are revealed in the file manager. Save to folder opens the native folder picker and adds a number if the filename is taken. Copy remote path puts the resolved path on the clipboard. Escape or a click outside dismisses the popup.
+
+Each download gets a small floating window showing the action and filename. You can return to the terminal while it runs. A notification gives the local path on success or the error on failure. To paste a path instead of clicking one, choose **Download or open a remote file…** in the palette.
+
+## Built from
+
+`mod.json` registers the terminal link handler and palette entries. `link.js` passes local links to Herdr and opens the remote popup with `openOverlay`. `main.js` renders the popup, path dialog, browser and transfer window. The transfer uses `pickFolder` for saves and `notify` for the result.
+
+The mod calls a Python helper through `herdr.exec`. The helper reads the remote file through `hc exec` in chunks of up to 2 MiB, writes a temporary file in the destination folder, then publishes the completed copy.
+
+## Watch out
+
+Install on the computer running the Herdr window. Use `install.ps1` on Windows or `./install.sh --copy` on macOS and Linux. The client needs Python 3.8+ and `hc` or `herdr-core` in the selected runtime, including the selected distro when using WSL. The remote core machine needs a POSIX shell, `dd` and GNU or BSD `stat`. [Installation commands](AGENTS.md)
+
+Herdr auto-enrolls new link handlers on personal layouts. For a shipped layout, choose **Duplicate layout** once and check that the copy’s root `link_handlers` array contains `"remote-download"`. An SSH session started inside a local pane still uses local link handling. Switching layouts closes floating transfer windows.
+
+## Done when
+
+- Clicking a PDF path in a remote pane opens the popup, and **Open locally** displays the PDF on the client.
+- Saving `report.pdf` twice to an empty folder leaves the first copy intact and creates `report (1).pdf`. Each notification names the copy just saved.
+- In the browser, a small text file shows its contents and a binary file shows its size. Both can be saved from the preview.
