@@ -1,0 +1,37 @@
+{
+  "place": "none",
+  "overlay": {
+    "kind": "dialog",
+    "width": 500,
+    "height": 340
+  },
+  "link_handlers": [
+    {
+      "kind": "file",
+      "pattern": "."
+    }
+  ],
+  "palette": [
+    {
+      "title": "Download or open a remote file…",
+      "command": "mod.open",
+      "args": {
+        "name": "remote-download"
+      },
+      "words": "path save download open"
+    },
+    {
+      "title": "Remote Files Browser",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "remote-download",
+        "props": {
+          "mode": "browser",
+          "beside": true
+        }
+      },
+      "words": "browse folders preview open save"
+    }
+  ]
+}

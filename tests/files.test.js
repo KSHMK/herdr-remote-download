@@ -1,0 +1,182 @@
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { resolvePath } from "../mod/paths.js";
+
+const helper = fileURLToPath(new URL("../mod/files.py", import.meta.url));
+const root = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "rd-"));
+const dest = join(root, "save here (local) $test"), src = join(root, "source"), bin = join(root, "bin");
+for (const dir of [dest, src, bin, join(root, "home")]) mkdirSync(dir);
+const env = { ...process.env, HOME: join(root, "home"), XDG_STATE_HOME: join(root, "state"),
+  XDG_CONFIG_HOME: join(root, "config"), XDG_CACHE_HOME: join(root, "cache"), XDG_RUNTIME_DIR: root,
+  HERDR_APP_HOME: join(root, "app"), PATH: bin + (process.platform === "win32" ? ";" : ":") + process.env.PATH };
+for (const key of ["HC_SOCKET", "HC_TERMINAL_ID", "HC_SESSION"]) delete env[key];
+const python = Bun.which("python3") || Bun.which("python");
+const call = (action, paths, options = {}, extraEnv = {}) => Bun.spawnSync([python, helper, JSON.stringify({ action, paths, ...options })],
+  { env: { ...env, ...extraEnv }, cwd: root });
+const value = result => {
+  if (result.exitCode !== 0) throw Error(result.stderr.toString());
+  return JSON.parse(result.stdout);
+};
+const parts = () => readdirSync(dest).filter(p => p.endsWith(".part"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+test("portable basenames strip traversal, controls and devices, retaining extensions", () => {
+  const names = ["../a", "C:\\dir\\ok.pdf", "a\u0000b\tc", "../../..", "NUL.txt", "Con .log",
+    "COM¹.bin", "LPT2", "x..y", "notes..txt", "v1..2.tar.gz", ".", "..", "trail. ", "a:*?b.bin", "é".repeat(200) + ".pdf"];
+  const code = "import runpy,sys,json; f=runpy.run_path(sys.argv[1])['basename']; print(json.dumps(list(map(f,json.loads(sys.argv[2])))))";
+  const result = Bun.spawnSync([python, "-c", code, helper, JSON.stringify(names)], { env });
+  const list = value(result);
+  expect(list.slice(0, -1)).toEqual(["a", "ok.pdf", "abc", "download", "download", "download", "download", "download",
+    "x..y", "notes..txt", "v1..2.tar.gz", "download", "download", "trail", "ab.bin"]);
+  expect(Buffer.byteLength(list.at(-1))).toBeLessThanOrEqual(220);
+  expect(list.at(-1).endsWith(".pdf")).toBe(true);
+});
+
+test("local browsing, UTF-8 previews, binary and large-file cards", () => {
+  const text = join(src, "hello.txt");
+  writeFileSync(text, "안녕\n");
+  mkdirSync(join(src, "sub"));
+  writeFileSync(join(src, "blob"), Buffer.from([0xff, 0, 5]));
+  writeFileSync(join(src, "big"), Buffer.alloc(256 * 1024 + 1));
+  expect(value(call("list", [src])).entries[0]).toEqual({ name: "sub", dir: true });
+  expect(value(call("preview", [text]))).toMatchObject({ kind: "text", text: "안녕\n" });
+  expect(value(call("preview", [join(src, "blob")])).kind).toBe("binary");
+  expect(value(call("preview", [join(src, "big")])).kind).toBe("large");
+  const missing = call("preview", [join(src, "absent")]);
+  expect(missing.exitCode).not.toBe(0);
+});
+
+test("concurrent saves never overwrite or publish a partial file", async () => {
+  const file = join(src, "report.tar.gz");
+  writeFileSync(file, "new");
+  writeFileSync(join(dest, "report.tar.gz"), "old");
+  const children = Array.from({ length: 5 }, () => Bun.spawn([python, helper,
+    JSON.stringify({ action: "save", paths: [file], folder: dest })], { env, stdout: "pipe", stderr: "pipe" }));
+  for (const child of children) expect(await child.exited).toBe(0);
+  expect(readFileSync(join(dest, "report.tar.gz"), "utf8")).toBe("old");
+  for (let n = 1; n <= 5; n++) expect(readFileSync(join(dest, "report.tar (" + n + ").gz"), "utf8")).toBe("new");
+  expect(parts()).toEqual([]);
+});
+
+test.skipIf(process.platform === "win32" || !Bun.which("hc"))("real relayed hc transfers >8 MiB, resolves literal names, and cleans up failures", () => {
+  const hc = Bun.which("hc"), local = "test-rd-" + process.pid, peer = "test-rp-" + process.pid;
+  const core = (session, args) => {
+    const proc = Bun.spawnSync([hc, ...args], { env: { ...env, HC_SESSION: session }, cwd: root });
+    if (proc.exitCode !== 0) throw Error(proc.stderr.toString());
+    return proc;
+  };
+  const started = [];
+  const peerEnv = { HC_SESSION: local };
+  const remote = (action, paths, more = {}) => call(action, paths, { machine: "peer", ...more }, peerEnv);
+  try {
+    for (const id of [local, peer]) { core(id, ["server", "start"]); started.push(id); }
+    core(local, ["machine", "add", "--name", "peer", "--temp", "--session", peer, "--via", "sh -c"]);
+    const name = "-rf ' ; \u0060touch INJECTED\u0060 $(touch INJECTED) .bin";
+    const payload = Buffer.alloc(9 * 1024 * 1024 + 317);
+    for (let i = 0; i < payload.length; i++) payload[i] = i & 255;
+    const path = join(src, name);
+    writeFileSync(path, payload);
+    const saved = value(remote("save", [path], { folder: dest })).path;
+    const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+    expect(hash(readFileSync(saved))).toBe(hash(payload));
+    console.log("hc relay", payload.length, "bytes, sha256", hash(payload));
+    expect(value(remote("preview", [path])).kind).toBe("large");
+    expect(value(remote("list", [src])).entries.some(e => e.name === name)).toBe(true);
+    if (process.platform === "linux") { // APFS rejects non-UTF-8 path bytes at creation.
+      const create = Bun.spawnSync([python, "-c", "import os,sys; open(os.fsencode(sys.argv[1])+b'/bad-\\xff','wb').close()", src]);
+      expect(create.exitCode).toBe(0);
+      const listing = value(remote("list", [src]));
+      expect(listing.skipped).toBe(1);
+      expect(listing.entries.some(e => e.name === name)).toBe(true);
+    }
+    for (const [raw, base] of [["./report.pdf.", "report.pdf"], ["$PWD/main.rs:12:5.", "main.rs"], ["./test.c#L5-12.", "test.c"]]) {
+      writeFileSync(join(src, base), base);
+      const result = value(remote("save", resolvePath(raw, src), { folder: dest }));
+      expect(readFileSync(result.path, "utf8")).toBe(base);
+    }
+    const spellings = resolvePath("./main.rs:12:5.", src);
+    writeFileSync(spellings[1], "coordinate filename");
+    expect(value(remote("preview", spellings)).text).toBe("coordinate filename");
+    writeFileSync(spellings[0], "period filename");
+    expect(value(remote("preview", spellings)).text).toBe("period filename");
+    const literal = join(src, "part:12"), plain = join(src, "part");
+    writeFileSync(literal, "literal"); writeFileSync(plain, "base");
+    expect(value(remote("preview", [literal, plain])).text).toBe("literal");
+    expect(value(remote("preview", [plain + ":7", plain])).text).toBe("base");
+    const peerHome = value(remote("list", ["~"])).path;
+    const rel = relative(peerHome, path);
+    expect(value(remote("resolve", ["~/" + rel])).path).toEndWith(rel);
+    expect(value(remote("resolve", resolvePath("$HOME/" + rel, "/wrong"))).path).toEndWith(rel);
+    for (const bad of [src, join(src, "missing")]) expect(remote("save", [bad], { folder: dest }).exitCode).not.toBe(0);
+    expect(parts()).toEqual([]);
+    for (const dir of [root, src, dest, env.HOME, homedir()]) expect(existsSync(join(dir, "INJECTED"))).toBe(false);
+    // Replace just the desktop opener. The data still comes from the real relay.
+    const opener = process.platform === "darwin" ? "open" : "xdg-open";
+    writeFileSync(join(bin, opener), '#!/bin/sh\nprintf "%s" "$1" > "$OPEN_RECORD"\n', { mode: 0o755 });
+    const cache = path => value(call("open", [path], { machine: "peer" }, { ...peerEnv, OPEN_RECORD: join(root, "opened") })).path;
+    const a = cache(plain);
+    const other = join(src, "sub", "part"); mkdirSync(dirname(other), { recursive: true }); writeFileSync(other, "different");
+    const b = cache(other);
+    expect(dirname(a)).not.toBe(dirname(b));
+    expect(readFileSync(a, "utf8")).toBe("base");
+    expect(readFileSync(b, "utf8")).toBe("different");
+    expect(readFileSync(join(root, "opened"), "utf8")).toBe(b);
+    const dangerous = join(src, "chart.pdf.command");
+    writeFileSync(dangerous, "#!/bin/sh\nexit 0\n");
+    const reveal = value(call("open", [dangerous], { machine: "peer" }, { ...peerEnv, OPEN_RECORD: join(root, "opened") }));
+    expect(reveal.revealed).toBe(true);
+    expect(readFileSync(join(root, "opened"), "utf8")).toBe(process.platform === "darwin" ? "-R" : dirname(reveal.path));
+    if (process.platform === "darwin") {
+      for (const file of [a, saved]) {
+        const attr = Bun.spawnSync(["xattr", "-p", "com.apple.quarantine", file]);
+        expect(attr.exitCode).toBe(0);
+        expect(attr.stdout.toString()).toContain("Herdr Remote Download");
+      }
+    }
+  } finally { for (const id of started.reverse()) core(id, ["server", "stop"]); }
+}, 120000);
+
+test.skipIf(process.platform === "win32")("failed and short hc reads after staging remove .part files", () => {
+  const fake = join(root, "fake"); mkdirSync(fake);
+  writeFileSync(join(fake, "hc"), '#!/bin/sh\ncase "$8" in *"exec 3<"*) for f in "$SAVE_DIR"/.remote-download-*.part; do [ -f "$f" ] && touch "$OBSERVED"; done; printf x; exit "$READ_STATUS";; *) printf "/source\\\\0004 1 2 3 4\\\\n";; esac\n', { mode: 0o755 });
+  for (const status of ["0", "1"]) {
+    const r = call("save", ["/source"], { machine: "peer", folder: dest }, { PATH: fake + ":" + env.PATH, READ_STATUS: status, SAVE_DIR: dest, OBSERVED: join(root, "stage-" + status) });
+    expect(existsSync(join(root, "stage-" + status))).toBe(true);
+    expect(r.exitCode).not.toBe(0); expect(parts()).toEqual([]); expect(existsSync(join(dest, "source"))).toBe(false);
+  }
+});
+
+test("desktop openers receive a single literal filename on macOS, Linux and the Windows bridge", () => {
+  const code = [
+    'import json,runpy,sys',
+    'from pathlib import Path',
+    'from unittest.mock import patch',
+    "f=runpy.run_path(sys.argv[1])['open_file']",
+    'path=Path(sys.argv[2])',
+    'out=[]',
+    'for platform,wsl in [("darwin",False),("linux",False),("linux",True)]:',
+    '  with patch("sys.platform",platform), patch("subprocess.Popen") as popen, patch.dict(f.__globals__, {"wslpath": lambda flag, p: str(p)}):',
+    '    popen.return_value.wait.return_value=0',
+    '    f(path,wsl)',
+    '    out.append(popen.call_args.args[0])',
+    'print(json.dumps(out))'
+  ].join("\n");
+  const path = join(root, "-rf quotes ' & $(operand); report.pdf");
+  writeFileSync(path, "%PDF-");
+  const result = value(Bun.spawnSync([python, "-c", code, helper, path], { env }));
+  if (process.platform !== "win32") {
+    expect(result[0]).toEqual(["open", path]);
+    expect(result[1]).toEqual(["xdg-open", path]);
+  }
+  expect(result[2][0]).toBe("powershell.exe");
+  expect(result[2].slice(-4)).toEqual(["-File", join(dirname(helper), "open.ps1"), "Open", path]);
+});
+
+test("disk helper regression suite", () => {
+  const result = Bun.spawnSync([python, "-B", fileURLToPath(new URL("./disk_test.py", import.meta.url)), "-v"], { env });
+  if (result.exitCode !== 0) throw Error(result.stderr.toString());
+});
