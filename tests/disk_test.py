@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -77,8 +78,10 @@ class DiskTests(unittest.TestCase):
                 self.assertEqual(target.read_bytes(), before)
                 target.unlink()
             else:
-                with self.assertRaises(OSError):
+                with self.assertRaises(OSError) as raised:
                     files.download(source, self.dest)
+                if source.machine:
+                    self.assertEqual(str(raised.exception).strip(), "Source changed during download")
         self.assertEqual(list(self.dest.iterdir()), [])
 
     def test_local_snapshot_accepts_growth_rejects_truncation_and_replacement(self):
@@ -105,6 +108,50 @@ class DiskTests(unittest.TestCase):
             return result
         with patch.object(source, "remote", side_effect=append_between_reads), patch.object(files, "CHUNK", 8):
             self.assertEqual(files.download(source, self.dest).read_bytes(), payload)
+
+    @unittest.skipIf(os.name == "nt", "remote POSIX reader")
+    def test_gnu_stat_uses_dev_fd_without_procfs(self):
+        stub = self.root / "stat"
+        stub.write_text("""#!/bin/sh
+printf '%s\\n' "$3" >> "$STAT_LOG"
+[ "$1" = -Lc ] && [ "$2" = '%s %d %i' ] && [ "$3" = /dev/fd/3 ] || exit 1
+printf '%s\\n' "$FD_META"
+""")
+        stub.chmod(0o755)
+        size, dev, ino = files.Source(None, [str(self.path)]).info()[1][:3]
+        log = self.root / "calls"
+        # The synthetic device differs from the fixture's disk so BSD fstat cannot satisfy this assertion.
+        dev += 1
+        env = {"PATH": str(self.root) + os.pathsep + os.environ["PATH"], "STAT_LOG": str(log),
+               "FD_META": f"{size} {dev} {ino}"}
+        args = list(map(str, (files.CHUNK, 0, size, size, dev, ino)))
+        with patch.dict(os.environ, env):
+            data = ShellSource("peer", [str(self.path)]).remote(files.REGULAR + files.READ_RANGE, args)
+        self.assertEqual(data, self.path.read_bytes())
+        self.assertEqual(log.read_text().splitlines(), ["/proc/self/fd/3", "/dev/fd/3"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin fdesc filesystem")
+    def test_darwin_uses_bsd_fstat_if_dev_fd_reports_a_mount_device(self):
+        stub = self.root / "stat"
+        stub.write_text("#!/bin/sh\n[ \"$3\" = /dev/fd/3 ] || exit 1\nexec /usr/bin/stat -Lf '%z %d %i' /dev/fd/3\n")
+        stub.chmod(0o755)
+        size, dev, ino = files.Source(None, [str(self.path)]).info()[1][:3]
+        args = list(map(str, (files.CHUNK, 0, size, size, dev, ino)))
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+            data = ShellSource("peer", [str(self.path)]).remote(files.REGULAR + files.READ_RANGE, args)
+        self.assertEqual(data, self.path.read_bytes())
+
+    @unittest.skipIf(os.name == "nt", "remote POSIX reader")
+    def test_changed_procfs_identity_is_final(self):
+        size, dev, ino = files.Source(None, [str(self.path)]).info()[1][:3]
+        stub = self.root / "stat"
+        stub.write_text(f'#!/bin/sh\n[ "$3" = /proc/self/fd/3 ] || exit 1\nprintf "%s\\n" "{size} {dev} {ino + 1}"\n')
+        stub.chmod(0o755)
+        args = list(map(str, (files.CHUNK, 0, size, size, dev, ino)))
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+            with self.assertRaises(OSError) as raised:
+                ShellSource("peer", [str(self.path)]).remote(files.REGULAR + files.READ_RANGE, args)
+        self.assertEqual(str(raised.exception).strip(), "Source changed during download")
 
     def test_changed_final_identity_discards_completed_copy(self):
         source = files.Source(None, [str(self.path)])

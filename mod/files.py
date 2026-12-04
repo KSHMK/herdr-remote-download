@@ -41,10 +41,16 @@ stat -Lc '%s %d %i %Y %Z' "$p" 2>/dev/null || stat -Lf '%z %d %i %m %c' "$p"
 READ_RANGE = r'''
 exec 3<"$p"
 block=$1 index=$2 length=$3 size=$4 dev=$5 ino=$6
-# GNU stat follows the open descriptor in procfs. BSD stat inspects stdin.
-meta=$(stat -Lc '%s %d %i' /proc/self/fd/3 2>/dev/null || stat -f '%z %d %i' <&3)
+if ! meta=$(stat -Lc '%s %d %i' /proc/self/fd/3 2>/dev/null); then
+    meta=$(stat -Lc '%s %d %i' /dev/fd/3 2>/dev/null || :)
+    set -- $meta
+    # Darwin's fdesc mount can report its own device. System BSD stat reads the open descriptor directly.
+    if [ "$#" -ne 3 ] || { [ "$2" != "$dev" ] && [ "$(uname -s)" = Darwin ]; }; then
+        meta=$(PATH=/usr/bin:/bin stat -f '%z %d %i' <&3 2>/dev/null || :)
+    fi
+fi
 set -- $meta
-[ "$1" -ge "$size" ] && [ "$2" = "$dev" ] && [ "$3" = "$ino" ] || { echo "Source changed during download" >&2; exit 1; }
+[ "$#" -eq 3 ] && [ "$1" -ge "$size" ] && [ "$2" = "$dev" ] && [ "$3" = "$ino" ] || { echo "Source changed during download" >&2; exit 1; }
 if [ "$index" -gt 0 ]; then dd bs="$block" skip="$index" count=0 <&3 2>/dev/null; fi
 exec dd bs="$length" count=1 <&3 2>/dev/null
 '''

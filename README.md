@@ -2,6 +2,22 @@
 
 Cmd-click a file path in a remote Herdr terminal (Ctrl-click on Linux or Windows) to open the file on this computer or save a copy. Local terminal links continue to use Herdr’s native opener.
 
+## Install with an AI agent
+
+Point the agent to [AGENTS.md](AGENTS.md) on the computer running the Herdr desktop window. It covers host identification, WSL, prerequisites, personal layouts and a real download check. From this checkout, use the command for your client.
+
+Windows PowerShell:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+macOS or Linux:
+
+```sh
+./install.sh --copy
+```
+
 ## Install
 
 From this checkout, run one of the following.
@@ -12,7 +28,9 @@ From this checkout, run one of the following.
 ./install.sh --uninstall
 ```
 
-The installer uses `$HERDR_APP_HOME/mods/remote-download`, falling back to `$XDG_CONFIG_HOME/herdr-app` or `~/.config/herdr-app` for the app home. It runs `herdr-app check` when the CLI is on PATH. For a symlink, it checks a temporary copy of the linked files so the macOS background checker can read a checkout under Desktop. Use a POSIX shell for installation. On native Windows, Git Bash with `--copy` avoids the need for symlink privileges.
+Both installers use `$HERDR_APP_HOME/mods/remote-download`, falling back to `$XDG_CONFIG_HOME/herdr-app` or `~/.config/herdr-app` for the app home. PowerShell installs a copy by default and accepts `-AppHome <path>` and `-Uninstall`. The execution policy in the example applies to that PowerShell process. Both installers run `herdr-app check` before replacing an installation when the CLI is available. PowerShell also checks the standard LocalAppData installation. For a symlink, the POSIX installer checks a temporary copy so the macOS background checker can read a checkout under Desktop.
+
+An invalid flag fails before installation (exit 2 on POSIX). Exit 3 means the mod was installed but the selected runtime could not run a supported Python interpreter. Both installers report Python, core discovery and layout enrollment. Core discovery checks `settings.json`'s `core`, PATH and standard install locations in the selected environment, including the configured WSL distro. If the core search is inconclusive, verify a transfer in the running desktop app before installing another core.
 
 The host needs Python 3.8+ and `hc` (or `herdr-core`) on Herdr’s PATH. On Windows install Python with the `py -3` launcher or the `python` command. When Herdr uses WSL, install Python and the core CLI in the selected distro. Remote machines need a POSIX shell, `dd`, and GNU or BSD `stat`. The remote machine needs no mod or Python installation.
 
