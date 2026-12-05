@@ -1,6 +1,8 @@
 # Development and releases
 
-Open a pull request from a `feat/*` branch to `main`. CI runs Bun and the Python disk tests on Ubuntu, macOS and Windows. The Windows job also installs and uninstalls the mod with Windows PowerShell 5.1 and PowerShell 7.
+Work on a `feat/*` or `fix/*` branch and push it to run CI on Ubuntu, macOS and Windows. Once all three jobs pass, merge the branch into `main` locally and push `main`. Pull requests are optional.
+
+CI also runs on pushes to `ci/*` and `docs/*`. Each platform runs Bun and the Python disk tests. The Windows job also installs and uninstalls the mod with Windows PowerShell 5.1 and PowerShell 7.
 
 Before tagging, run the suite locally on macOS or Linux with `hc` and `herdr-app` on `PATH`. Confirm the real `hc` relay and native checker tests both pass. The GitHub runners skip those two tests.
 
