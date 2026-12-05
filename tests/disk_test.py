@@ -214,6 +214,20 @@ printf '%s\\n' "$FD_META"
             files.mark_download(self.path, True)
             self.assertEqual(run.call_args.args[0][-2:], ["Mark", str(self.path)])
 
+    @unittest.skipUnless(os.name == "nt", "Windows Internet Zone stream")
+    def test_windows_origin_mark_survives_publication(self):
+        try:
+            with open(str(self.path) + ":probe", "wb"):
+                pass
+        except OSError as exc:
+            self.skipTest(f"Temporary volume does not support named streams: {exc}")
+        source = MagicMock(wraps=files.Source(None, [str(self.path)]))
+        source.machine = "peer"
+        target = files.download(source, self.dest)
+        self.assertEqual(target.read_bytes(), self.path.read_bytes())
+        with open(str(target) + ":Zone.Identifier", "rb") as stream:
+            self.assertEqual(stream.read(), b"[ZoneTransfer]\r\nZoneId=3\r\n")
+
     def test_marks_remote_save_and_cache_before_publication(self):
         source = files.Source(None, [str(self.path)])
         cached = self.root / "cache"

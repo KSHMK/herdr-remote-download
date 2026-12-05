@@ -1,10 +1,11 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { delimiter, dirname, join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { resolvePath } from "../mod/paths.js";
+import { pathKey } from "./env.js";
 
 const helper = fileURLToPath(new URL("../mod/files.py", import.meta.url));
 const root = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "rd-"));
@@ -12,9 +13,9 @@ const dest = join(root, "save here (local) $test"), src = join(root, "source"), 
 for (const dir of [dest, src, bin, join(root, "home")]) mkdirSync(dir);
 const env = { ...process.env, HOME: join(root, "home"), XDG_STATE_HOME: join(root, "state"),
   XDG_CONFIG_HOME: join(root, "config"), XDG_CACHE_HOME: join(root, "cache"), XDG_RUNTIME_DIR: root,
-  HERDR_APP_HOME: join(root, "app"), PATH: bin + (process.platform === "win32" ? ";" : ":") + process.env.PATH };
+  HERDR_APP_HOME: join(root, "app"), [pathKey]: bin + delimiter + process.env.PATH };
 for (const key of ["HC_SOCKET", "HC_TERMINAL_ID", "HC_SESSION"]) delete env[key];
-const python = Bun.which("python3") || Bun.which("python");
+const python = process.platform === "win32" ? (Bun.which("python") || "python3") : "python3";
 const call = (action, paths, options = {}, extraEnv = {}) => Bun.spawnSync([python, helper, JSON.stringify({ action, paths, ...options })],
   { env: { ...env, ...extraEnv }, cwd: root });
 const value = result => {
@@ -158,7 +159,8 @@ test("desktop openers receive a single literal filename on macOS, Linux and the 
     "f=runpy.run_path(sys.argv[1])['open_file']",
     'path=Path(sys.argv[2])',
     'out=[]',
-    'for platform,wsl in [("darwin",False),("linux",False),("linux",True)]:',
+    'cases = [(sys.platform,False)] if sys.platform=="win32" else [("darwin",False),("linux",False)]',
+    'for platform,wsl in cases + [("linux",True)]:',
     '  with patch("sys.platform",platform), patch("subprocess.Popen") as popen, patch.dict(f.__globals__, {"wslpath": lambda flag, p: str(p)}):',
     '    popen.return_value.wait.return_value=0',
     '    f(path,wsl)',
@@ -168,12 +170,16 @@ test("desktop openers receive a single literal filename on macOS, Linux and the 
   const path = join(root, "-rf quotes ' & $(operand); report.pdf");
   writeFileSync(path, "%PDF-");
   const result = value(Bun.spawnSync([python, "-c", code, helper, path], { env }));
-  if (process.platform !== "win32") {
+  const windowsOpen = ["-File", join(dirname(helper), "open.ps1"), "Open", path];
+  if (process.platform === "win32") {
+    expect(result[0][0]).toBe("powershell.exe");
+    expect(result[0].slice(-4)).toEqual(windowsOpen);
+  } else {
     expect(result[0]).toEqual(["open", path]);
     expect(result[1]).toEqual(["xdg-open", path]);
   }
-  expect(result[2][0]).toBe("powershell.exe");
-  expect(result[2].slice(-4)).toEqual(["-File", join(dirname(helper), "open.ps1"), "Open", path]);
+  expect(result.at(-1)[0]).toBe("powershell.exe");
+  expect(result.at(-1).slice(-4)).toEqual(windowsOpen);
 });
 
 test("disk helper regression suite", () => {
