@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { pathKey } from "./env.js";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const powershell = Bun.which("pwsh") || Bun.which("powershell.exe");
@@ -13,11 +14,11 @@ function linkPythonInterpreter(bin, name = "python3") {
   symlinkSync(result.stdout.toString().trimEnd(), join(bin, name));
 }
 
-test("install, reinstall, switch to copy, roll back failed checks and uninstall in isolated homes", () => {
+test.skipIf(process.platform === "win32")("POSIX install, reinstall, switch to copy, roll back failed checks and uninstall in isolated homes", () => {
   const root = mkdtempSync(join(tmpdir(), "rd installer "));
   const app = join(root, "app"), bin = join(root, "bin"), log = join(root, "checks");
   mkdirSync(bin);
-  if (process.platform !== "win32") linkPythonInterpreter(bin);
+  linkPythonInterpreter(bin);
   writeFileSync(join(bin, "hc"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   mkdirSync(join(app, "layouts"), { recursive: true });
   writeFileSync(join(app, "layouts", "personal.json"), '{"link_handlers":["remote-download"]}');
@@ -139,8 +140,8 @@ test("Windows guide commands set a process policy and wait for GUI CLI results",
     expect(commands.length).toBeGreaterThan(0);
     for (const command of commands) expect(command).toContain("-ExecutionPolicy Bypass");
   }
-  expect(guide).toMatch(/& \$app check [^\n]+\| Out-Host\nif \(\$LASTEXITCODE/);
-  expect(guide).toMatch(/& \$app do layout\.clone [^\n]+\| Out-Host\nif \(\$LASTEXITCODE/);
+  expect(guide).toMatch(/& \$app check [^\n]+\| Out-Host\r?\nif \(\$LASTEXITCODE/);
+  expect(guide).toMatch(/& \$app do layout\.clone [^\n]+\| Out-Host\r?\nif \(\$LASTEXITCODE/);
   expect(guide).not.toContain("Get-History");
 });
 
@@ -166,7 +167,7 @@ test.skipIf(!powershell)("PowerShell stages, verifies, rolls back and recognizes
   const dest = join(mods, "remote-download"), marker = join(dest, ".remote-download-install");
   const log = join(root, "validated"), windows = process.platform === "win32";
   const env = { ...process.env, HERDR_APP_HOME: join(root, "other"), LOCALAPPDATA: root, CHECK_LOG: log,
-    PATH: [bin, ...(windows ? [join(process.env.SystemRoot, "System32")] : [])].join(delimiter) };
+    [pathKey]: [bin, ...(windows ? [join(process.env.SystemRoot, "System32")] : [])].join(delimiter) };
   const run = (args, overrides = {}) => Bun.spawnSync([powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
     join(repo, "install.ps1"), ...args], { env: { ...env, ...overrides } });
   function command(name, sh, cmd) {

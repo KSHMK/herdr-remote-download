@@ -85,6 +85,8 @@ python3 -B tests/volume_test.py -v  # macOS scratch exFAT and FAT32 images
 
 The relay test starts two uniquely named scratch core sessions, verifies a binary payload larger than 8 MiB by SHA-256, and stops both sessions. It runs on Unix when `hc` is available. Set `HERDR_CHECK_BIN` to also render the popup, path dialog, directory rows, editor and binary/large-file cards in the native checker. Installer tests use temporary app homes.
 
+For pull requests and releases, see [CONTRIBUTING.md](https://github.com/KSHMK/herdr-remote-download/blob/main/CONTRIBUTING.md).
+
 ## License
 
 [MIT License](LICENSE)

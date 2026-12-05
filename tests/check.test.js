@@ -1,18 +1,23 @@
 import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { pathKey } from "./env.js";
 
 const checker = process.env.HERDR_CHECK_BIN;
 test.skipIf(!checker)("native checker renders all modes without starting file or core helpers", () => {
   const root = mkdtempSync(join(tmpdir(), "rd-views-"));
   const dir = join(root, "mods", "remote-download"), bin = join(root, "bin"), marker = join(root, "called");
   mkdirSync(bin); mkdirSync(join(root, "mods"));
-  const env = { ...process.env, HERDR_APP_HOME: root, PATH: bin + ":" + process.env.PATH, RD_MARKER: marker };
+  const env = { ...process.env, HERDR_APP_HOME: root, [pathKey]: bin + delimiter + process.env.PATH, RD_MARKER: marker };
   try {
     for (const name of ["python", "python3", "py", "hc"]) {
-      writeFileSync(join(bin, name), '#!/bin/sh\ntouch "$RD_MARKER"\nexit 9\n', { mode: 0o755 });
+      if (process.platform === "win32") {
+        writeFileSync(join(bin, name + ".cmd"), '@echo off\r\ntype nul > "%RD_MARKER%"\r\nexit /b 9\r\n');
+      } else {
+        writeFileSync(join(bin, name), '#!/bin/sh\ntouch "$RD_MARKER"\nexit 9\n', { mode: 0o755 });
+      }
     }
     cpSync(fileURLToPath(new URL("../mod/", import.meta.url)), dir, { recursive: true });
     const check = needle => {
