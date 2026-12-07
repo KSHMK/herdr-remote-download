@@ -20,10 +20,12 @@ test.skipIf(!checker)("native checker renders all modes without starting file or
       }
     }
     cpSync(fileURLToPath(new URL("../mod/", import.meta.url)), dir, { recursive: true });
-    const check = needle => {
+    const check = (expected, absent = []) => {
       const r = Bun.spawnSync([checker, "check", "--print-spec", dir], { env, timeout: 50000 });
       if (r.exitCode !== 0) throw Error(r.stderr.toString() + r.stdout.toString());
-      expect(r.stdout.toString()).toContain(needle);
+      const spec = r.stdout.toString();
+      for (const text of [expected].flat()) expect(spec).toContain(text);
+      for (const text of absent) expect(spec).not.toContain(text);
       expect(existsSync(marker)).toBe(false);
     };
     check("Download a remote file");
@@ -31,6 +33,18 @@ test.skipIf(!checker)("native checker renders all modes without starting file or
     const fixtures = [
       ['this.mode="link"; this.paths=["/report.pdf"]', "Copy remote path"],
       ['this.mode="link"; this.paths=["/"+"q".repeat(75)+".pdf.command"]', "qqqqqqqqqqqqq…qqqqqq.pdf.command"],
+      ['this.mode="link"; this.paths=["/work/hardware/out/fab/에","/work/hardware/out/fab/"]',
+        ["fab/", "Browse folder", "Copy remote path"], ["Open locally", "Save to folder"]],
+      ['this.mode="link"; this.paths=["/work/prototype-plan.md에","/work/prototype-plan.md"]',
+        ["prototype-plan.md", "Open locally", "Save to folder"], ["Browse folder", "prototype-plan.md에"]],
+      ['this.mode="link"; this.paths=resolvePath("/work/hardware/out/fab/에 저장했고 확인이 필요합니다")',
+        ["fab/", "Browse folder", "Copy remote path"], ["Open locally", "Save to folder", "저장했고"]],
+      ['this.mode="link"; this.paths=resolvePath("/work/hardware/out/fab/.")',
+        ["fab/", "Browse folder"], ["Open locally", "Save to folder"]],
+      ['this.mode="link"; this.paths=resolvePath("/work/docs/design/prototype-plan.md에 정리했습니다.")',
+        ["prototype-plan.md", "Open locally", "Save to folder"], ["Browse folder", "정리했습니다"]],
+      ['const target={mode:"browser",machine:"work",paths:["/work/fab/에","/work/fab/"]}; Object.assign(this,target); this.list(target.paths,{notify(){},spawn(){}})',
+        ["/work/fab/", "Refresh", "Loading files"]],
       ['this.mode="dialog"; this.input=InputState.new({value:"notes"}); this.machine="work"', "Save to folder"],
       ['this.mode="dialog"; this.input=InputState.new({value:"q".repeat(75)+".pdf.command"})', "qqqqqqqqqqqqq…qqqqqq.pdf.command"],
       ['this.mode="transfer"; this.action="save"; this.paths=["/report.pdf"]', "Saving to folder"],
@@ -40,10 +54,10 @@ test.skipIf(!checker)("native checker renders all modes without starting file or
       ['this.mode="browser"; this.file="/big"; this.preview={kind:"large",size:400000}', "256 KiB"],
       ['this.mode="browser"; this.file="/a.txt"; this.editor=EditorState.new({value:"sample",readonly:true})', "preview-save"]
     ];
-    for (const [setup, needle] of fixtures) {
-      writeFileSync(join(dir, "main.js"), 'import View from "./view.js"; import {InputState,EditorState} from "gpui-base";\n' +
+    for (const [setup, expected, absent] of fixtures) {
+      writeFileSync(join(dir, "main.js"), 'import View from "./view.js"; import {resolvePath} from "./paths.js"; import {InputState,EditorState} from "gpui-base";\n' +
         'export default class Fixture extends View { init(p,cx) { super.init(p,cx); this.focus=cx.focus_handle(); this.cwd="/work"; ' + setup + '; } }');
-      check(needle);
+      check(expected, absent);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 360000);

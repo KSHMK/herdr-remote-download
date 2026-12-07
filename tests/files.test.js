@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, join, relative } from "node:path";
+import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { resolvePath } from "../mod/paths.js";
@@ -63,6 +63,65 @@ test("concurrent saves never overwrite or publish a partial file", async () => {
   expect(parts()).toEqual([]);
 });
 
+function checkKoreanLinks(base, action) {
+  const docs = join(base, "docs", "design"), folder = join(base, "hardware", "out", "fab");
+  mkdirSync(docs, { recursive: true }); mkdirSync(folder, { recursive: true });
+  writeFileSync(join(docs, "prototype-plan.md"), "plan");
+  writeFileSync(join(folder, "board.pdf"), "board");
+
+  const file = resolvePath("docs/design/prototype-plan.md에", base);
+  expect(resolve(value(action("resolve", file)).path)).toBe(join(docs, "prototype-plan.md"));
+  expect(value(action("preview", file)).text).toBe("plan");
+  for (const [literal, fallback] of [["foo에", "foo"], ["계획서에", "계획서"]]) {
+    const paths = resolvePath("docs/design/" + literal, base);
+    writeFileSync(join(docs, fallback), "fallback");
+    expect(value(action("preview", paths)).text).toBe("fallback");
+    writeFileSync(join(docs, literal), "literal");
+    expect(value(action("preview", paths)).text).toBe("literal");
+    expect(resolve(value(action("resolve", paths)).path)).toBe(join(docs, literal));
+  }
+
+  for (const name of ["보고서", "보고서를"]) {
+    expect(action("resolve", resolvePath(join(docs, name), base)).exitCode).not.toBe(0);
+  }
+  for (const [stem, ascii] of [["API문서", "API"], ["2024년보고서", "2024"]]) {
+    writeFileSync(join(docs, ascii), "shorter");
+    writeFileSync(join(docs, stem), "intended");
+    const paths = resolvePath(join(docs, stem + "를"), base);
+    expect(value(action("preview", paths)).text).toBe("intended");
+  }
+
+  const spaced = join(docs, "my report.pdf");
+  writeFileSync(join(docs, "my"), "shorter");
+  writeFileSync(spaced, "spaced filename");
+  const sentence = spaced + "에 정리했습니다";
+  expect(value(action("preview", resolvePath(sentence + ".", base))).text).toBe("spaced filename");
+  writeFileSync(sentence, "full literal filename");
+  expect(value(action("preview", resolvePath(sentence, base))).text).toBe("full literal filename");
+  const report = join(docs, "prototype-plan.md");
+  expect(resolve(value(action("resolve", resolvePath(report + "에 정리했습니다.", base))).path)).toBe(report);
+  for (const suffix of ["/에 저장했고 확인이 필요합니다", "/."]) {
+    const candidates = resolvePath(folder + suffix, base);
+    expect(resolve(value(action("resolve", candidates)).path)).toBe(folder);
+    expect(value(action("list", candidates)).entries).toEqual([{ name: "board.pdf", dir: false }]);
+  }
+
+  const paths = resolvePath("hardware/out/fab/에", base);
+  expect(resolve(value(action("resolve", paths)).path)).toBe(folder);
+  const listing = value(action("list", paths));
+  expect(resolve(listing.path)).toBe(folder);
+  expect(listing.entries).toEqual([{ name: "board.pdf", dir: false }]);
+  for (const op of ["open", "save"]) {
+    const result = action(op, resolvePath("hardware/out/fab에", base), { folder: dest });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain("Target is a directory. Open it in Remote Files Browser.");
+  }
+}
+
+test("resolve, browse and download actions distinguish Korean file and folder links on disk", () => {
+  checkKoreanLinks(join(root, "local links"), call);
+}, 30000);
+
 test.skipIf(process.platform === "win32" || !Bun.which("hc"))("real relayed hc transfers >8 MiB, resolves literal names, and cleans up failures", () => {
   const hc = Bun.which("hc"), local = "test-rd-" + process.pid, peer = "test-rp-" + process.pid;
   const core = (session, args) => {
@@ -76,6 +135,7 @@ test.skipIf(process.platform === "win32" || !Bun.which("hc"))("real relayed hc t
   try {
     for (const id of [local, peer]) { core(id, ["server", "start"]); started.push(id); }
     core(local, ["machine", "add", "--name", "peer", "--temp", "--session", peer, "--via", "sh -c"]);
+    checkKoreanLinks(join(root, "remote links"), remote);
     const name = "-rf ' ; \u0060touch INJECTED\u0060 $(touch INJECTED) .bin";
     const payload = Buffer.alloc(9 * 1024 * 1024 + 317);
     for (let i = 0; i < payload.length; i++) payload[i] = i & 255;

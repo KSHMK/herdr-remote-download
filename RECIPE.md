@@ -6,13 +6,13 @@ When a remote command prints the path to a report, Cmd-click it in Herdr (Ctrl-c
 
 ## What you see
 
-A 300 × 152 popup opens at the pointer. The filename appears in muted text above **Open locally**, **Save to folder…** and **Copy remote path**. Long names shorten in the middle so the extension stays visible.
+A 300 × 152 popup opens at the pointer. The filename appears in muted text above **Open locally**, **Save to folder…** and **Copy remote path**. Long names shorten in the middle so the extension stays visible. A directory link such as `/srv/project/out/fab/에` offers **Browse folder** and **Copy remote path**.
 
 The **Remote Files Browser** opens beside the focused terminal and follows its folder. File rows and the preview header both offer Open and Save. UTF-8 text up to 256 KiB opens in a read-only preview. Binary and larger files show a card with their size.
 
 ## How it behaves
 
-Open locally fetches a fresh copy into a cache keyed by machine and path. A PDF opens in the desktop viewer. Executables and unknown formats are revealed in the file manager. Save to folder opens the native folder picker and adds a number if the filename is taken. Copy remote path puts the resolved path on the clipboard. Escape or a click outside dismisses the popup.
+Open locally fetches a fresh copy into a cache keyed by machine and path. A PDF opens in the desktop viewer. Executables and unknown formats are revealed in the file manager. Save to folder opens the native folder picker and adds a number if the filename is taken. Copy remote path puts the resolved path on the clipboard. A literal `계획서에` wins if it exists. Otherwise the mod tries `계획서`. Escape or a click outside dismisses the popup.
 
 Each download gets a small floating window showing the action and filename. You can return to the terminal while it runs. A notification gives the local path on success or the error on failure. To paste a path instead of clicking one, choose **Download or open a remote file…** in the palette.
 

@@ -56,8 +56,9 @@ Open a personal layout. Herdr auto-enrolls a new handler the first time it sees 
 ## Use
 
 - **Open locally** fetches a fresh copy into a cache keyed by machine and remote path. The notification includes the cached path. Remote copies receive a macOS quarantine attribute or Windows Internet Zone marker when the filesystem supports it.
-- **Save to folder…** opens the native folder picker. If a name exists, the new file gets a suffix such as `report (1).pdf`. The toast includes its actual path. **Copy remote path** copies the remote spelling. Escape or clicking outside dismisses the popup.
-- **Download or open a remote file…** in the palette accepts absolute paths, relative paths, `~/`, `$HOME/`, `$PWD/` and `file://` URIs. From a local pane, select a connected machine. A URI uses the selected machine even when its hostname differs from the core alias. An existing literal filename takes precedence over a trailing sentence period or line reference such as `:12:5` or `#L5-12`.
+- **Save to folder…** opens the native folder picker. If a name exists, the new file gets a suffix such as `report (1).pdf`. The toast includes its actual path. **Copy remote path** copies the resolved file or folder path. Escape or clicking outside dismisses the popup.
+- **Download or open a remote file…** in the palette accepts absolute paths, relative paths, `~/`, `$HOME/`, `$PWD/` and `file://` URIs. From a local pane, select a connected machine. A URI uses the selected machine even when its hostname differs from the core alias. Herdr tries the literal filename first, then checks spellings without a sentence period, Korean prose ending, or line reference such as `:12:5` or `#L5-12`. For example, `prototype-plan.md에` can open `prototype-plan.md`.
+- **Browse folder** opens a clicked directory such as `./hardware/out/fab/` or `/srv/project/out/fab/에` in the Remote Files Browser on that machine.
 - **Remote Files Browser** opens beside the focused terminal and follows its working directory. Navigate directories, preview UTF-8 text up to 256 KiB, or use the Open and Save buttons on a row or in its preview. Binary and larger files display a file card. For a full-width browser or a terminal embedded in a layout, choose **Browse terminal folder** in the path dialog to open a tab.
 
 ## Transfer behavior

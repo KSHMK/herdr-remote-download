@@ -7,6 +7,6 @@ export function handleLink({ link, source }) {
   try { paths = link.path ? [link.path] : resolvePath(link.raw, source.cwd); }
   catch (cause) { error = String(cause); }
   openOverlay({ mod: "remote-download", kind: "popup", at: "pointer", width: 300, height: 152,
-    props: { mode: "link", machine: source.machine, paths: paths || [], error: error || null } });
+    props: { mode: "link", machine: source.machine, sourcePane: source.pane, paths: paths || [], error: error || null } });
   return "handled";
 }

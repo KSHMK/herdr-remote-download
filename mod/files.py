@@ -33,7 +33,11 @@ while [ "$n" -gt 0 ]; do
     if [ -e "$p" ] || [ -L "$p" ]; then shift "$n"; break; fi
 done
 '''
-REGULAR = 'if [ ! -f "$p" ] || [ ! -r "$p" ]; then printf "%s\\n" "Expected a readable regular file: $p" >&2; exit 1; fi\n'
+DIRECTORY_ERROR = "Target is a directory. Open it in Remote Files Browser."
+REGULAR = (
+    f'if [ -d "$p" ]; then echo "{DIRECTORY_ERROR}" >&2; exit 1; fi\n'
+    'if [ ! -f "$p" ] || [ ! -r "$p" ]; then printf "%s\\n" "Expected a readable regular file: $p" >&2; exit 1; fi\n'
+)
 INFO = r'''
 printf '%s\0' "$p"
 stat -Lc '%s %d %i %Y %Z' "$p" 2>/dev/null || stat -Lf '%z %d %i %m %c' "$p"
@@ -111,6 +115,15 @@ class Source:
         paths = [Path(p).expanduser().absolute() for p in self.paths]
         return next((p for p in paths if os.path.lexists(p)), paths[-1])
 
+    def resolve(self):
+        if self.machine:
+            script = 'if [ -f "$p" ] || [ -d "$p" ]; then printf "%s" "$p"; else echo "File or folder not found: $p" >&2; exit 1; fi'
+            return os.fsdecode(self.remote(script))
+        path = self.local()
+        if not (path.is_file() or path.is_dir()):
+            raise OSError("File or folder not found: " + str(path))
+        return str(path)
+
     def info(self):
         if self.machine:
             path, meta = self.remote(REGULAR + INFO).split(b"\0", 1)
@@ -120,6 +133,8 @@ class Source:
             return os.fsdecode(path), fields
         path = self.local()
         info = path.stat()
+        if stat.S_ISDIR(info.st_mode):
+            raise IsADirectoryError(DIRECTORY_ERROR)
         if not stat.S_ISREG(info.st_mode):
             raise OSError("Expected a regular file: " + str(path))
         return str(path), (info.st_size, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
@@ -341,7 +356,7 @@ def main(request):
     if action == "preview":
         return source.preview()
     if action == "resolve":
-        return {"path": source.info()[0]}
+        return {"path": source.resolve()}
     if action not in ("save", "open"):
         raise ValueError("Unknown file action")
     wsl = request.get("wsl", False)
