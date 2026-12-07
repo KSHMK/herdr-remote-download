@@ -10,6 +10,63 @@ function anchored(path, cwd) {
   return base.replace(/[\\/]$/, "") + "/" + path;
 }
 
+const endings = ["에서부터", "에서는", "에서도", "으로는", "으로도", "입니다", "이라서",
+  "에서", "으로", "까지", "부터", "에", "은", "는", "이", "가", "을", "를", "로", "의", "와", "과", "도", "만"];
+const coordinate = /(?::[1-9]\d*(?::[1-9]\d*|-L?[1-9]\d*)?|#L[1-9]\d*(?:-L?[1-9]\d*)?)$/;
+
+function withoutPeriod(path) {
+  if (path === "." || path === "/." || path === "\\." || /(?:^|[\\/])\.\.$/.test(path)) return path;
+  return path.endsWith(".") ? path.slice(0, -1) : path;
+}
+
+function addSpellings(path, candidates) {
+  function add(stem) {
+    const bare = withoutPeriod(stem);
+    const clean = bare.replace(coordinate, "") || bare;
+    candidates.add(stem);
+    candidates.add(bare);
+    candidates.add(clean);
+    return clean;
+  }
+
+  const cleanPath = add(path);
+  const bare = withoutPeriod(path);
+  const run = /[가-힣]+$/.exec(bare);
+  if (!run) return cleanPath;
+
+  const word = run[0], head = bare.slice(0, run.index);
+  if (head.endsWith("/") && endings.includes(word)) return add(head);
+
+  const name = bare.split(/[\\/]/).pop();
+  const stems = [];
+  for (const ending of endings) {
+    if (name.length > ending.length && word.endsWith(ending)) stems.push(bare.slice(0, -ending.length));
+  }
+  // API문서를 can name API문서 even when API also exists.
+  if (/[A-Za-z0-9._:-]$/.test(head)) stems.push(head);
+  const [preferred] = stems.map(add);
+  return preferred ?? cleanPath;
+}
+
+function prosePaths(raw, allowed) {
+  const candidates = new Set();
+  let preferred = addSpellings(raw, candidates);
+  const boundaries = Array.from(raw.matchAll(/\s/g), match => match.index);
+  const lastSlash = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
+  for (const end of boundaries.reverse()) {
+    if (!end) continue;
+    const prefix = raw.slice(0, end);
+    const clean = addSpellings(prefix, candidates);
+    // A marker such as ".md에 " or "/에 " identifies where the prose begins.
+    // Spaces inside a parent directory or an unmarked filename keep their spelling.
+    if (end <= lastSlash || /(?:[\\/]|\.[A-Za-z0-9]+)$/.test(preferred)) continue;
+    if ((clean !== prefix || /[\\/]$/.test(clean)) && (!allowed || allowed.has(clean))) {
+      preferred = clean;
+    }
+  }
+  return { candidates: [...candidates], preferred };
+}
+
 export function resolvePath(raw, cwd) {
   if (typeof raw !== "string" || !raw.length || raw.includes("\0")) throw Error("Enter a file path.");
   if (/^file:/i.test(raw)) {
@@ -22,18 +79,24 @@ export function resolvePath(raw, cwd) {
     if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
     return [path];
   }
-  const candidates = [raw];
-  const bare = raw.endsWith(".") && !raw.endsWith("/.") && raw !== "." && raw !== ".." ? raw.slice(0, -1) : raw;
-  if (bare !== raw) candidates.push(bare);
-  const suffix = /(?::[1-9]\d*(?::[1-9]\d*|-L?[1-9]\d*)?|#L[1-9]\d*(?:-L?[1-9]\d*)?)$/.exec(bare);
-  if (suffix?.index) candidates.push(bare.slice(0, suffix.index));
-  return candidates.map(path => anchored(path, cwd));
+  return [...new Set(prosePaths(raw).candidates.map(path => anchored(path, cwd)))];
 }
 
-export function fileTitle(path) {
-  const name = (path.split(/[\\/]/).pop() || path).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
+export function linkInfo(path, candidates) {
+  const { preferred } = prosePaths(path, candidates && new Set(candidates));
+  // An exact file URI or a path verified by Herdr has no prose alternatives.
+  const folderDot = path.length > 2 && /[\\/]\.$/.test(path);
+  const display = !candidates || candidates.includes(preferred) || folderDot ? preferred : path;
+  const folder = /[\\/]$/.test(display);
+  const leaf = display.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+  const name = (leaf + (folder ? "/" : "")).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
   const chars = Array.from(name);
-  return chars.length <= 32 ? name : chars.slice(0, 13).join("") + "…" + chars.slice(-18).join("");
+  const title = chars.length <= 32 ? name : chars.slice(0, 13).join("") + "…" + chars.slice(-18).join("");
+  return { title, folder };
+}
+
+export function fileTitle(path, candidates) {
+  return linkInfo(path, candidates).title;
 }
 
 export function sourceFolder(focus, space, panes, beside = false) {
