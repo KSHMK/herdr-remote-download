@@ -59,6 +59,12 @@ if [ "$index" -gt 0 ]; then dd bs="$block" skip="$index" count=0 <&3 2>/dev/null
 exec dd bs="$length" count=1 <&3 2>/dev/null
 '''
 LIST = r'''
+if [ "$1" = parent ] && [ -f "$p" ]; then
+    case "$p" in
+        */*) p=${p%/*}; p=${p:-/} ;;
+        *) p=. ;;
+    esac
+fi
 [ -d "$p" ] && [ -r "$p" ] && [ -x "$p" ] || { echo "Cannot list directory: $p" >&2; exit 1; }
 printf '%s\0' "$p"
 n=0
@@ -139,14 +145,16 @@ class Source:
             raise OSError("Expected a regular file: " + str(path))
         return str(path), (info.st_size, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
 
-    def listing(self):
+    def listing(self, browse_file_parent=False):
         entries = []
         if self.machine:
-            fields = self.remote(LIST).decode("utf-8", "surrogateescape").split("\0")
+            mode = "parent" if browse_file_parent else "directory"
+            fields = self.remote(LIST, (mode,)).decode("utf-8", "surrogateescape").split("\0")
             path = fields[0]
             entries = [{"name": name, "dir": kind == "d"} for kind, name in zip(fields[1::2], fields[2::2])]
         else:
-            path = str(self.local())
+            target = self.local()
+            path = str(target.parent if browse_file_parent and target.is_file() else target)
             with os.scandir(path) as directory:
                 for entry in directory:
                     if entry.name == ".git" or not (entry.is_dir() or entry.is_file()):
@@ -352,7 +360,7 @@ def main(request):
     source = Source(request.get("machine"), request["paths"])
     action = request["action"]
     if action == "list":
-        return source.listing()
+        return source.listing(request.get("browseFileParent", False))
     if action == "preview":
         return source.preview()
     if action == "resolve":
