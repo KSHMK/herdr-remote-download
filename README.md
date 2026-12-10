@@ -55,6 +55,8 @@ Open a personal layout. Herdr auto-enrolls a new handler the first time it sees 
 
 ## Use
 
+When a TUI wraps a path across lines, Herdr may underline only the first line. Clicking checks the adjacent terminal rows for the full path and falls back to the clicked text.
+
 - **Open locally** fetches a fresh copy into a cache keyed by machine and remote path. The notification includes the cached path. Remote copies receive a macOS quarantine attribute or Windows Internet Zone marker when the filesystem supports it.
 - **Save to folder…** opens the native folder picker. If a name exists, the new file gets a suffix such as `report (1).pdf`. The toast includes its actual path. **Copy remote path** copies the resolved file or folder path. Escape or clicking outside dismisses the popup.
 - **Download or open a remote file…** in the palette accepts absolute paths, relative paths, `~/`, `$HOME/`, `$PWD/` and `file://` URIs. From a local pane, select a connected machine. A URI uses the selected machine even when its hostname differs from the core alias. Herdr tries the literal filename first, then checks spellings without a sentence period, Korean prose ending, or line reference such as `:12:5` or `#L5-12`. For example, `prototype-plan.md에` can open `prototype-plan.md`.

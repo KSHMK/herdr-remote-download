@@ -1,10 +1,11 @@
 import { afterAll, expect, test } from "bun:test";
+import { gridRow } from "./terminal-rows.js";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { resolvePath } from "../mod/paths.js";
+import { resolveClick, resolvePath, terminalRow } from "../mod/paths.js";
 import { pathKey } from "./env.js";
 
 const helper = fileURLToPath(new URL("../mod/files.py", import.meta.url));
@@ -122,6 +123,41 @@ test("resolve, browse and download actions distinguish Korean file and folder li
   checkKoreanLinks(join(root, "local links"), call);
 }, 30000);
 
+function checkWrappedLinks(base, action) {
+  const head = "./hardware/out/", fab = join(base, head, "fab");
+  mkdirSync(join(fab, "gerber-rev2"), { recursive: true });
+  writeFileSync(join(fab, "top.gbr"), "G04 board top*");
+  writeFileSync(join(fab, "gerber-rev2", "bot.gbr"), "G04 board bottom*");
+  const click = (raw, next, lead) => resolveClick(raw, base, [gridRow(lead + raw), gridRow(next)].map(terminalRow)).paths;
+  const lead = "  • The build wrote the generated Gerber files and drill data to ";
+
+  const file = click(head, "    fab/top.gbr에 있습니다.", lead);
+  expect(resolve(value(action("resolve", file)).path)).toBe(join(fab, "top.gbr"));
+  const containing = value(action("list", file, { browseFileParent: true }));
+  expect(resolve(containing.path)).toBe(fab);
+  expect(containing.entries).toContainEqual({ name: "top.gbr", dir: false });
+  const saved = value(action("save", file, { folder: dest }));
+  expect(readFileSync(saved.path, "utf8")).toBe("G04 board top*");
+  const folder = click(head, "    fab/gerber-rev2/", lead);
+  expect(resolve(value(action("resolve", folder)).path)).toBe(join(fab, "gerber-rev2"));
+  expect(value(action("list", folder)).entries).toEqual([{ name: "bot.gbr", dir: false }]);
+
+  const plainFile = click(head + "fab/top.gbr", "next sentence", "See ");
+  expect(value(action("preview", plainFile)).text).toBe("G04 board top*");
+  mkdirSync(join(base, "docs"));
+  writeFileSync(join(base, "docs", "plan.md"), "original plan");
+  writeFileSync(join(base, "docs", "plan.mdx"), "different file");
+  const plan = click("docs/plan.md", "x is the variable", "See ");
+  expect(resolve(value(action("resolve", plan)).path)).toBe(join(base, "docs", "plan.md"));
+  expect(value(action("preview", plan)).text).toBe("original plan");
+  const plainFolder = click(head, "설명입니다", "See ");
+  expect(resolve(value(action("list", plainFolder)).path)).toBe(resolve(base, head));
+}
+
+test("wrapped paths download and browse before trying the original file or directory", () => {
+  checkWrappedLinks(join(root, "local wraps"), call);
+}, 30000);
+
 test.skipIf(process.platform === "win32" || !Bun.which("hc"))("real relayed hc transfers >8 MiB, resolves literal names, and cleans up failures", () => {
   const hc = Bun.which("hc"), local = "test-rd-" + process.pid, peer = "test-rp-" + process.pid;
   const core = (session, args) => {
@@ -136,6 +172,7 @@ test.skipIf(process.platform === "win32" || !Bun.which("hc"))("real relayed hc t
     for (const id of [local, peer]) { core(id, ["server", "start"]); started.push(id); }
     core(local, ["machine", "add", "--name", "peer", "--temp", "--session", peer, "--via", "sh -c"]);
     checkKoreanLinks(join(root, "remote links"), remote);
+    checkWrappedLinks(join(root, "remote wraps"), remote);
     const name = "-rf ' ; \u0060touch INJECTED\u0060 $(touch INJECTED) .bin";
     const payload = Buffer.alloc(9 * 1024 * 1024 + 317);
     for (let i = 0; i < payload.length; i++) payload[i] = i & 255;

@@ -95,6 +95,147 @@ export function linkInfo(path, candidates) {
   return { title, folder };
 }
 
+const maxCandidates = 24;
+const wrapDepth = 3;
+const rightMargin = 4;
+const leftGutter = /^[\s│┃>|]+/;
+
+// Blank cells have empty text. A TUI can also print real spaces and a frame at the margin.
+function rowEnd(text) {
+  return text.trimEnd().replace(/[│┃|]$/, "").trimEnd().replace(/[)\]},"'`”’]+$/, "").trimEnd();
+}
+
+function rowBody(text) {
+  return rowEnd(text.replace(leftGutter, ""));
+}
+
+function continuation(body) {
+  if (/^(?:[•*›❯▸-]|\d+[.)])(?:\s|$)|^[─━]{3}/.test(body)) return "";
+  return rowEnd(body.match(/^\S+/)?.[0] || "");
+}
+
+export function terminalRow({ cells, wrapped }) {
+  // Herdr omits wide spacers and gives unprinted cells empty text.
+  const text = cells.map(cell => cell.text || " ").join("");
+  const visible = text.trimEnd();
+  const border = /[│┃|]$/.test(visible) ? visible.length - 1 : -1;
+  const contentEnd = border < 0 ? visible.length : visible.slice(0, border).trimEnd().length;
+  const tokenStart = text.match(leftGutter)?.[0].length || 0;
+  const token = continuation(rowBody(text));
+  const firstPart = token.match(/^[^-]*-?/)[0];
+  let width = 0, endColumn = 0, borderColumn = null, breakWidth = 0, offset = 0;
+  for (const cell of cells) {
+    const columns = cell.wide ? 2 : 1;
+    if (offset === border) borderColumn = width;
+    if (offset < contentEnd) endColumn += columns;
+    if (offset >= tokenStart && offset < tokenStart + firstPart.length) breakWidth += columns;
+    width += columns;
+    offset += cell.text.length || 1;
+  }
+  return { text, wrapped, width, endColumn, borderColumn, breakWidth };
+}
+
+function wrapsBetween(upper, lower) {
+  if (!lower.breakWidth) return false;
+  if (upper.wrapped) return !/\s$/.test(upper.text) && !leftGutter.test(lower.text);
+  const available = upper.borderColumn ?? upper.width - rightMargin;
+  return upper.endColumn + lower.breakWidth + 1 > available;
+}
+
+function clearJoin(prefix, token, wrapped) {
+  return wrapped || /[/_-]$/.test(prefix) || token.includes("/")
+    || (!/\.[^./]+$/.test(prefix.split("/").pop()) && /\.[\w-]+/.test((prefix + token).split("/").pop()));
+}
+
+// Return prefixes nearest first. A bare middle fragment is usable only once we reach a path.
+function preceding(rows, index) {
+  const heads = [""];
+  let head = "";
+  for (let i = index - 1; i >= Math.max(0, index - wrapDepth); i--) {
+    if (!wrapsBetween(rows[i], rows[i + 1])) break;
+    const body = rowBody(rows[i].text);
+    const word = (body.match(/\S+$/)?.[0] || "").replace(/^[(\[{"'`]+/, "");
+    if (!word || /^[─━]+$/.test(word)) break;
+    head = word + head;
+    if (word.includes("/")) heads.push(head);
+    if (continuation(body) !== body || body !== word) break;
+  }
+  return heads;
+}
+
+function following(rows, index, fragment) {
+  const tails = [{ suffix: "", clear: true }];
+  let suffix = "", clear = true;
+  for (let i = index + 1; i < rows.length && i <= index + wrapDepth; i++) {
+    if (!wrapsBetween(rows[i - 1], rows[i])) break;
+    const body = rowBody(rows[i].text);
+    const token = continuation(body);
+    clear = clear && clearJoin(fragment + suffix, token, rows[i - 1].wrapped);
+    suffix += token;
+    tails.push({ suffix, clear });
+    if (token !== body) break;
+  }
+  return tails;
+}
+
+function wrapsAt(rows, i, fragment, lastWord) {
+  const end = rowEnd(rows[i].text);
+  const start = rowBody(rows[i].text);
+  const before = end.length - fragment.length;
+  // A rooted link can include spaces. Its last word may occupy a whole indented row.
+  const atEnd = start === lastWord || (end.endsWith(fragment) && (before === 0 || !/[\w./~-]/.test(end[before - 1])));
+  const atStart = start.startsWith(fragment) && (!start[fragment.length] || /[\s)\]},"'`]/.test(start[fragment.length]));
+  if (!atEnd && !atStart) return [];
+  const heads = atStart ? preceding(rows, i) : [""];
+  const tails = atEnd ? following(rows, i, fragment) : [{ suffix: "", clear: true }];
+  const options = [];
+  for (const head of heads) {
+    for (const { suffix, clear } of tails) {
+      if (!head && !suffix) continue;
+      options.push({ spelling: head + fragment + suffix,
+        clear: clear && (!head || clearJoin(head, fragment, rows[i - 1].wrapped)) });
+    }
+  }
+  return options.sort((a, b) => b.spelling.length - a.spelling.length);
+}
+
+export function resolveClick(raw, cwd, rows = []) {
+  const plain = resolvePath(raw, cwd);
+  const original = linkInfo(plain[0], plain);
+  let preferred;
+  let hasFolder = original.folder, hasFile = !original.folder && !/[-_]$/.test(raw);
+  const joined = new Set();
+  const literal = new Set(plain);
+  const limit = maxCandidates - Math.min(plain.length, maxCandidates - 1);
+  const fragment = rowEnd(raw);
+  const rooted = /^(?:\/|\.{1,2}\/|~\/|\$[A-Za-z_]\w*\/)/.test(fragment);
+  const lastWord = rooted ? /\s+(\S+)$/.exec(fragment)?.[1] : undefined;
+  if (fragment && !/^file:/i.test(raw)) {
+    for (let i = rows.length - 1; i >= 0 && joined.size < limit; i--) {
+      for (const { spelling, clear } of wrapsAt(rows, i, fragment, lastWord)) {
+        let paths;
+        try { paths = resolvePath(spelling, cwd); }
+        catch { continue; } // An invalid guess must not discard the clicked path.
+        if (clear) {
+          const info = linkInfo(paths[0], paths);
+          if (!preferred) preferred = info;
+          if (info.folder) hasFolder = true;
+          else if (!/[-_]$/.test(spelling)) hasFile = true;
+        }
+        for (const path of paths) {
+          if (!literal.has(path) && joined.size < limit) joined.add(path);
+        }
+        if (joined.size === limit) break;
+      }
+    }
+  }
+  const presentation = preferred ? { ...preferred, ambiguous: hasFile && hasFolder } : original;
+  const remaining = maxCandidates - joined.size;
+  // Long prose can fill the entire budget. Keep the literal and the shortest path fallbacks.
+  const fallback = plain.length <= remaining ? plain : [plain[0], ...plain.slice(1 - remaining)];
+  return { paths: [...joined, ...fallback], presentation, literalPath: plain[0] };
+}
+
 export function fileTitle(path, candidates) {
   return linkInfo(path, candidates).title;
 }

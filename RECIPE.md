@@ -6,11 +6,13 @@ When a remote command prints the path to a report, Cmd-click it in Herdr (Ctrl-c
 
 ## What you see
 
-A 300 × 152 popup opens at the pointer. The filename appears in muted text above **Open locally**, **Save to folder…** and **Copy remote path**. Long names shorten in the middle so the extension stays visible. A directory link such as `/srv/project/out/fab/에` offers **Browse folder** and **Copy remote path**.
+A compact popup opens at the pointer. The filename appears in muted text above **Open locally**, **Save to folder…** and **Copy remote path**. Long names shorten in the middle so the extension stays visible. A directory link such as `/srv/project/out/fab/에` offers **Browse folder** and **Copy remote path**.
 
 The **Remote Files Browser** opens beside the focused terminal and follows its folder. File rows and the preview header both offer Open and Save. UTF-8 text up to 256 KiB opens in a read-only preview. Binary and larger files show a card with their size.
 
 ## How it behaves
+
+Herdr may underline only the first line of a wrapped path. Clicking joins nearby path fragments, including indented lines in Codex. If the first line names a folder and the continuation names a file, **Browse folder** shows the folder containing the resolved file. Open, Save and Copy use the file itself.
 
 Open locally fetches a fresh copy into a cache keyed by machine and path. A PDF opens in the desktop viewer. Executables and unknown formats are revealed in the file manager. Save to folder opens the native folder picker and adds a number if the filename is taken. Copy remote path puts the resolved path on the clipboard. A literal `계획서에` wins if it exists. Otherwise the mod tries `계획서`. Escape or a click outside dismisses the popup.
 
@@ -23,6 +25,8 @@ Each download gets a small floating window showing the action and filename. You 
 The mod calls a Python helper through `herdr.exec`. The helper reads the remote file through `hc exec` in chunks of up to 2 MiB, writes a temporary file in the destination folder, then publishes the completed copy.
 
 ## Watch out
+
+Herdr’s `LinkClick` gives no row or column, so when the same path appears more than once, the mod tries the bottom-most match first.
 
 Install on the computer running the Herdr window. Use `install.ps1` on Windows or `./install.sh --copy` on macOS and Linux. The client needs Python 3.8+ and `hc` or `herdr-core` in the selected runtime, including the selected distro when using WSL. The remote core machine needs a POSIX shell, `dd` and GNU or BSD `stat`. [Installation commands](AGENTS.md)
 

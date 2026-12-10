@@ -1,10 +1,10 @@
 import { appHome, exec, settings, window } from "herdr";
 
-export async function fileAction(action, machine, paths, folder) {
+export async function fileAction(action, machine, paths, { folder, browseFileParent } = {}) {
   const windows = window()?.platform === "windows";
   const wsl = windows && Boolean(settings()?.wsl);
   const script = appHome() + "/mods/remote-download/files.py";
-  const data = JSON.stringify({ action, machine, paths, folder, wsl });
+  const data = JSON.stringify({ action, machine, paths, folder, browseFileParent, wsl });
   const options = { timeout: 600000 };
   let result;
   if (wsl) {

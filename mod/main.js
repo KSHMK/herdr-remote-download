@@ -28,13 +28,15 @@ export default class RemoteDownload extends View {
     this.mode = p.mode || "dialog";
     this.request = 0;
     this.paths = p.paths;
+    this.presentation = p.presentation;
+    this.literalPath = p.literalPath;
     if (this.mode === "transfer") {
       this.action = p.action;
       cx.spawn(async () => {
         try {
           const folder = p.action === "save" ? await pickFolder({ prompt: "Save file to folder" }) : undefined;
           if (p.action === "save" && !folder) return;
-          const result = await fileAction(p.action, p.machine, p.paths, folder);
+          const result = await fileAction(p.action, p.machine, p.paths, { folder });
           const title = p.action === "save" ? "File saved" : result.revealed ? "Shown in folder" : "Opened locally";
           notify({ title, body: result.path, level: "success" });
         } catch (error) {
@@ -56,6 +58,7 @@ export default class RemoteDownload extends View {
     this.focus.focus();
     this.rows = [];
     if (this.mode === "browser") {
+      this.browseFileParent = p.browseFileParent;
       if (p.paths?.length) this.sourcePane = null;
       else if (!p.cwd) this.sourcePane = origin.pane;
       this.list(p.paths?.length ? p.paths : [this.cwd], cx);
@@ -95,13 +98,14 @@ export default class RemoteDownload extends View {
     const overlay = props()?.overlay;
     // A popup loses its tasks on dismissal. Each transfer gets its own window until its result is posted.
     openOverlay({ mod: "remote-download", kind: "window", width: 320, height: 58,
-      props: { mode: "transfer", machine: this.machine, action, paths } });
+      props: { mode: "transfer", machine: this.machine, action, paths, presentation: this.mode === "link" ? this.presentation : null } });
     if (overlay && this.mode !== "browser") closeOverlay(overlay);
   }
 
   browseFolder() {
     const popup = props();
-    const target = { mod: "remote-download", props: { mode: "browser", machine: this.machine, paths: this.paths } };
+    const target = { mod: "remote-download", props: { mode: "browser", machine: this.machine, paths: this.paths,
+      browseFileParent: this.presentation?.ambiguous === true } };
     if (this.sourcePane && panes().some(p => p.pane === this.sourcePane)) {
       run("pane.split", { ...target, direction: "right", pane: this.sourcePane });
     } else {
@@ -119,7 +123,7 @@ export default class RemoteDownload extends View {
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const result = await fileAction("list", this.machine, paths);
+        const result = await fileAction("list", this.machine, paths, { browseFileParent: this.browseFileParent });
         if (id !== this.request) return;
         this.folderPaths = [result.path];
         this.cwd = result.path; this.rows = result.entries; this.limited = result.limited; this.skipped = result.skipped;
@@ -157,14 +161,14 @@ export default class RemoteDownload extends View {
     if (!paths.length) return v_flex().p(10).gap(8).child(caption(this.error)).child(button("dismiss", "Dismiss", () => closeOverlay(props().overlay)));
     const item = (id, text, action) => div().id(id).w_full().h(29).px(8).rounded(5).cursor_pointer()
       .hover(s => s.bg(t.hover)).on_click((_e, cx) => action(cx)).child(text);
-    const { title, folder } = linkInfo(paths[0], paths);
+    const { title, folder, ambiguous } = this.presentation || linkInfo(paths[0], paths);
     return v_flex().size_full().p(6).bg(t.popover).child(div().px(8).pb(5).truncate().text_ellipsis_middle().text_color(t.muted).child(title))
-      .when(folder, el => el.child(item("browse", "Browse folder", () => this.browseFolder())))
-      .when(!folder, el => el.child(item("open", "Open locally", cx => this.transfer("open", paths, cx)))
+      .when(!folder || ambiguous, el => el.child(item("open", "Open locally", cx => this.transfer("open", paths, cx)))
         .child(item("save", "Save to folder…", cx => this.transfer("save", paths, cx))))
+      .when(folder || ambiguous, el => el.child(item("browse", "Browse folder", () => this.browseFolder())))
       .child(item("copy", "Copy remote path", cx => {
         cx.spawn(async cx => {
-          let path = paths[0];
+          let path = this.literalPath || paths[0];
           try { path = (await fileAction("resolve", this.machine, paths)).path; } catch {}
           cx.write_to_clipboard(path);
           closeOverlay(props().overlay);
@@ -230,7 +234,7 @@ export default class RemoteDownload extends View {
     if (this.mode === "transfer") {
       return v_flex().size_full().px(10).py(6).bg(theme().popover).text_color(theme().foreground)
         .child(caption(this.action === "save" ? "Saving to folder…" : "Opening locally…"))
-        .child(div().truncate().text_ellipsis_middle().child(fileTitle(this.paths[0], this.paths)));
+        .child(div().truncate().text_ellipsis_middle().child(this.presentation?.title || fileTitle(this.paths[0], this.paths)));
     }
     if (this.mode === "browser" && this.sourcePane && !checking()) {
       const cwd = panes().find(p => p.pane === this.sourcePane)?.cwd;
