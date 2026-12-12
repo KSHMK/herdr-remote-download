@@ -110,6 +110,10 @@ function Show-Enrollment {
     Write-Host 'Use an enrolled personal layout. Clone a shipped layout once with layout.clone.'
 }
 
+function Test-PythonVersion([string]$Version) {
+    return $Version -match '^Python 3\.(\d+)' -and [int]$Matches[1] -ge 8
+}
+
 function Test-Prerequisites {
     $settings = Join-Path $AppHome 'settings.json'
     $distro = ''
@@ -117,12 +121,14 @@ function Test-Prerequisites {
     if ([IO.File]::Exists($settings)) {
         try {
             $config = [IO.File]::ReadAllText($settings) | ConvertFrom-Json
+            if ($config -isnot [PSCustomObject]) { throw 'Expected a JSON object' }
             if ($config.core -is [string]) { $configuredCore = $config.core }
             if ($null -ne $config.wsl -and $config.wsl -isnot [string]) { throw 'wsl must be a distro name' }
             $distro = ([string]$config.wsl).Trim()
             if ($distro -match '["\x00-\x1f]') { throw 'Invalid WSL distro name' }
         } catch {
-            throw "Mod files are installed, but the transfer runtime could not be read from $settings ($($_.Exception.Message))."
+            Write-Warning "Mod files are installed, but the transfer runtime could not be read from $settings ($($_.Exception.Message))."
+            return $false
         }
     }
     $version = $null
@@ -143,16 +149,21 @@ function Test-Prerequisites {
         Write-Host 'Transfer prerequisites (native Windows)'
         $python = Find-Application 'py'
         $pythonLabel = 'py -3'
-        if ($python) { $version = & $python -3 --version 2>$null }
-        else {
+        if ($python) {
+            $version = & $python -3 --version 2>$null
+            if ($LASTEXITCODE -ne 0) { $version = $null }
+        }
+        if (!(Test-PythonVersion $version)) {
             $pythonLabel = 'python'
             $python = Find-Application 'python'
-            if ($python) { $version = & $python --version 2>$null }
+            if ($python) {
+                $version = & $python --version 2>$null
+                if ($LASTEXITCODE -ne 0) { $version = $null }
+            }
         }
-        if ($python -and $LASTEXITCODE -ne 0) { $version = $null }
         $core = Find-HostCore $configuredCore
     }
-    $pythonOK = "$version" -match '^Python 3\.(\d+)' -and [int]$Matches[1] -ge 8
+    $pythonOK = Test-PythonVersion $version
     if ($pythonOK) { Write-Host "OK $pythonLabel ($version)" }
     else { Write-Warning "MISSING working $pythonLabel (Python 3.8+ required)" }
     if ($core) { Write-Host "OK hc / herdr-core ($core)" }

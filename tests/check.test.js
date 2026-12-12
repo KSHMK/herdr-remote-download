@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, r
 import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { runtime } from "./mod-host.js";
 import { pathKey } from "./env.js";
 
 const checker = process.env.HERDR_CHECK_BIN;
@@ -61,6 +62,7 @@ test.skipIf(!checker)("native checker renders all modes without starting file or
         ["/work/fab/", "Refresh", "Loading files"]],
       ['this.mode="dialog"; this.input=InputState.new({value:"notes"}); this.machine="work"', "Save to folder"],
       ['this.mode="dialog"; this.input=InputState.new({value:"q".repeat(75)+".pdf.command"})', "qqqqqqqqqqqqq…qqqqqq.pdf.command"],
+      ['this.mode="transfer"; this.action="copy"; this.paths=["/report.pdf"]', ["Copying path…", "report.pdf"], ["Opening locally…"]],
       ['this.mode="transfer"; this.action="save"; this.paths=["/report.pdf"]', "Saving to folder"],
       ['this.mode="browser"; this.rows=[]; this.skipped=1', "Skipped filenames outside UTF-8"],
       ['this.mode="browser"; this.rows=[{name:"photo.png",dir:false},{name:"src",dir:true}]', "photo.png"],
@@ -75,3 +77,67 @@ test.skipIf(!checker)("native checker renders all modes without starting file or
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 360000);
+
+test("the transfer window owns slow copies, writes the resolved or fallback path and posts a toast", async () => {
+  const { default: View } = await import("../mod/main.js");
+  const paths = ["/joined/file.pdf", "/literal/"];
+  for (const [resolved, literalPath, expected] of [
+    ["/actual/file.pdf", "/literal/", "/actual/file.pdf"],
+    [null, "/literal/", "/literal/"],
+    [null, undefined, paths[0]],
+  ]) {
+    let current = { overlay: "popup" }, transfer, finish, complete, request;
+    const events = [];
+    const handlers = new Map();
+    runtime.element = () => new Proxy({
+      id(value) { this.key = value; return this; },
+      on_click(fn) { handlers.set(this.key, fn); return this; },
+      when(condition, build) { return condition ? build(this) : this; },
+    }, { get(target, prop, element) { return target[prop] ?? (() => element); } });
+    runtime.host = {
+      theme: () => ({}),
+      checking: () => false, props: () => current, openOverlay: spec => { transfer = spec; },
+      closeOverlay: id => events.push(["closed", id]), notify: n => events.push(["toast", n]),
+      window: () => ({ platform: "macos" }), appHome: () => "/test",
+      exec: (_cmd, args) => new Promise(resolve => { request = JSON.parse(args[1]); complete = resolve; }),
+    };
+    const popup = Object.assign(new View(), { mode: "link", machine: "work", paths, literalPath });
+    popup.linkView({});
+    handlers.get("copy")({}, {});
+    expect(transfer).toMatchObject({ kind: "window", props: { mode: "transfer", action: "copy", paths, machine: "work" } });
+    expect(events).toEqual([["closed", "popup"]]);
+    popup.close();
+    current = { ...transfer.props, overlay: "owner" };
+    new View().init(null, { spawn(fn) { finish = fn({ write_to_clipboard: text => events.push(["clipboard", text]) }); } });
+    expect(request).toMatchObject({ action: "resolve", paths, machine: "work" });
+    expect(events).toEqual([["closed", "popup"]]);
+    complete(resolved ? { code: 0, stdout: JSON.stringify({ path: resolved }) } : { code: 1, stderr: "offline" });
+    await finish;
+    expect(events).toEqual([
+      ["closed", "popup"], ["clipboard", expected],
+      ["toast", { title: "Copied remote path", body: expected, level: "info", timeout: 2500 }],
+      ["closed", "owner"]
+    ]);
+  }
+});
+
+test("Browse folder consumes browseFileParent on the first successful listing", async () => {
+  const { default: View } = await import("../mod/main.js");
+  const requests = [];
+  runtime.host = {
+    window: () => ({ platform: "macos" }), appHome: () => "/test",
+    exec: async (_cmd, args) => {
+      requests.push(JSON.parse(args[1]));
+      if (requests.length === 1) return { code: 1, stderr: "offline" };
+      return { code: 0, stdout: JSON.stringify({ path: "/out", entries: [] }) };
+    },
+  };
+  const browser = Object.assign(new View(), { request: 0, machine: "work", browseFileParent: true });
+  let finished;
+  const cx = { notify() {}, spawn(fn) { finished = fn(cx); } };
+  for (const path of ["/out/top.gbr", "/out/top.gbr", "/out/fab/"]) {
+    browser.list([path], cx);
+    await finished;
+  }
+  expect(requests.map(r => r.browseFileParent)).toEqual([true, true, false]);
+});

@@ -35,6 +35,17 @@ class DiskTests(unittest.TestCase):
         self.dest = self.root / "save"
         self.dest.mkdir()
 
+    def test_copy_resolve_limits_both_relay_and_subprocess_to_ten_seconds(self):
+        source = files.Source("peer", ["/file.txt"])
+        with patch.object(files.shutil, "which", return_value="hc"), patch.object(files.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b"/file.txt")
+            self.assertEqual(source.resolve(), "/file.txt")
+            args = run.call_args.args[0]
+            self.assertEqual(args[args.index("--timeout") + 1], "10")
+            self.assertEqual(run.call_args.kwargs["timeout"], 10)
+            source.remote("true")
+            self.assertEqual(run.call_args.kwargs["timeout"], 125)
+
     def test_reservation_failure_removes_only_the_reserved_name_and_part(self):
         original = self.dest / self.path.name
         original.write_text("keep")

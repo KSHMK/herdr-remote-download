@@ -32,15 +32,23 @@ export default class RemoteDownload extends View {
     this.literalPath = p.literalPath;
     if (this.mode === "transfer") {
       this.action = p.action;
-      cx.spawn(async () => {
+      cx.spawn(async cx => {
         try {
+          if (p.action === "copy") {
+            const resolved = await fileAction("resolve", p.machine, p.paths).catch(() => null);
+            const path = resolved?.path || p.literalPath || p.paths[0];
+            cx.write_to_clipboard(path);
+            notify({ title: "Copied remote path", body: path, level: "info", timeout: 2500 });
+            return;
+          }
           const folder = p.action === "save" ? await pickFolder({ prompt: "Save file to folder" }) : undefined;
           if (p.action === "save" && !folder) return;
           const result = await fileAction(p.action, p.machine, p.paths, { folder });
           const title = p.action === "save" ? "File saved" : result.revealed ? "Shown in folder" : "Opened locally";
           notify({ title, body: result.path, level: "success" });
         } catch (error) {
-          notify({ title: p.action === "save" ? "Could not save file" : "Could not open file", body: String(error), level: "error" });
+          const titles = { save: "Could not save file", open: "Could not open file", copy: "Could not copy remote path" };
+          notify({ title: titles[p.action], body: String(error), level: "error" });
         } finally { closeOverlay(p.overlay); }
       });
       return;
@@ -98,7 +106,8 @@ export default class RemoteDownload extends View {
     const overlay = props()?.overlay;
     // A popup loses its tasks on dismissal. Each transfer gets its own window until its result is posted.
     openOverlay({ mod: "remote-download", kind: "window", width: 320, height: 58,
-      props: { mode: "transfer", machine: this.machine, action, paths, presentation: this.mode === "link" ? this.presentation : null } });
+      props: { mode: "transfer", machine: this.machine, action, paths,
+        literalPath: this.literalPath, presentation: this.mode === "link" ? this.presentation : null } });
     if (overlay && this.mode !== "browser") closeOverlay(overlay);
   }
 
@@ -125,6 +134,7 @@ export default class RemoteDownload extends View {
       try {
         const result = await fileAction("list", this.machine, paths, { browseFileParent: this.browseFileParent });
         if (id !== this.request) return;
+        this.browseFileParent = false;
         this.folderPaths = [result.path];
         this.cwd = result.path; this.rows = result.entries; this.limited = result.limited; this.skipped = result.skipped;
       } catch (error) { if (id === this.request) this.error = String(error); }
@@ -166,14 +176,7 @@ export default class RemoteDownload extends View {
       .when(!folder || ambiguous, el => el.child(item("open", "Open locally", cx => this.transfer("open", paths, cx)))
         .child(item("save", "Save to folder…", cx => this.transfer("save", paths, cx))))
       .when(folder || ambiguous, el => el.child(item("browse", "Browse folder", () => this.browseFolder())))
-      .child(item("copy", "Copy remote path", cx => {
-        cx.spawn(async cx => {
-          let path = this.literalPath || paths[0];
-          try { path = (await fileAction("resolve", this.machine, paths)).path; } catch {}
-          cx.write_to_clipboard(path);
-          closeOverlay(props().overlay);
-        });
-      }));
+      .child(item("copy", "Copy remote path", cx => this.transfer("copy", paths, cx)));
   }
 
   dialogView() {
@@ -232,8 +235,9 @@ export default class RemoteDownload extends View {
 
   render(cx) {
     if (this.mode === "transfer") {
+      const labels = { save: "Saving to folder…", open: "Opening locally…", copy: "Copying path…" };
       return v_flex().size_full().px(10).py(6).bg(theme().popover).text_color(theme().foreground)
-        .child(caption(this.action === "save" ? "Saving to folder…" : "Opening locally…"))
+        .child(caption(labels[this.action]))
         .child(div().truncate().text_ellipsis_middle().child(this.presentation?.title || fileTitle(this.paths[0], this.paths)));
     }
     if (this.mode === "browser" && this.sourcePane && !checking()) {

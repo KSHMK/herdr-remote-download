@@ -1,14 +1,7 @@
-import { expect, test, mock } from "bun:test";
+import { expect, test } from "bun:test";
+import { runtime } from "./mod-host.js";
 import { gridRow } from "./terminal-rows.js";
 import { fileTitle, linkInfo, resolveClick, resolvePath, sourceFolder, terminalRow } from "../mod/paths.js";
-
-let host;
-const names = ["checking", "props", "openOverlay", "closeOverlay", "pickFolder", "notify", "window", "appHome",
-  "exec", "spaces", "focused", "panes", "terminalRows", "machines", "run", "settings", "theme"];
-mock.module("herdr", () => Object.fromEntries(names.map(name => [name, (...args) => host[name](...args)])));
-
-mock.module("gpui-kit", () => ({ View: class {}, div() {} }));
-mock.module("gpui-base", () => ({ h_flex() {}, v_flex() {}, Editor: {}, EditorState: {}, Input: {}, InputState: {} }));
 
 test("resolve absolute, relative and home paths on the source machine", () => {
   expect(resolvePath("/a/../b", "/work")).toEqual(["/a/../b"]);
@@ -171,7 +164,7 @@ test("a browser split follows the originating pane, including multi-pane remote 
 
 test("a remote click synchronously opens one pointer popup; local clicks pass", async () => {
   const overlays = [];
-  host = { openOverlay: spec => overlays.push(spec) };
+  runtime.host = { openOverlay: spec => overlays.push(spec) };
   const { handleLink } = await import("../mod/link.js");
   const link = { kind: "file", raw: "./photo.png:7", path: null };
   expect(handleLink({ link, source: { machine: null } })).toBe("pass");
@@ -184,7 +177,7 @@ test("a remote click synchronously opens one pointer popup; local clicks pass", 
 test("dismissed launchers leave independently owned transfers to report success, failure, or picker cancellation", async () => {
   let current, folder;
   const open = [], closed = [], notices = [], reads = [];
-  host = {
+  runtime.host = {
     checking: () => false, props: () => current, openOverlay: spec => open.push(spec),
     closeOverlay: id => closed.push(id), pickFolder: async () => folder, notify: n => notices.push(n),
     window: () => ({ platform: "macos" }), appHome: () => "/test",
@@ -245,7 +238,7 @@ test("Browse folder splits the clicked pane or opens a tab and pins the explicit
   let current, command, listing, finished;
   const closed = [], visible = [{ pane: "clicked" }, { pane: "focused", cwd: "/other" }];
   const paths = ["/project/hardware/out/fab/에", "/project/hardware/out/fab/"];
-  host = {
+  runtime.host = {
     checking: () => false, props: () => current,
     openOverlay: spec => { current = { ...spec.props, overlay: "popup" }; },
     closeOverlay: id => closed.push(id), run: (name, args) => { command = { name, args }; },
@@ -302,6 +295,42 @@ test("a slash-separated continuation wraps as one word in a 68-column Codex pane
     expect(click.paths).toEqual([head + tail, fallback]);
     expect(click.presentation.title).toBe("paths.js");
   }
+});
+
+test("semicolon fallback keeps literal names and coordinates in order", () => {
+  expect(resolvePath("mod/paths.js;", "/src")).toEqual(["/src/mod/paths.js;", "/src/mod/paths.js"]);
+  expect(resolvePath("/main.rs:12;", "/src")).toEqual(["/main.rs:12;", "/main.rs:12", "/main.rs"]);
+  expect(resolvePath("file:///literal%3B", "/src")).toEqual(["/literal;"]);
+});
+
+test("a leading hyphen belongs to the wrapped continuation on an 80-column pane", () => {
+  const head = "/srv/project/hardware/out/fab/gerber", tail = "-rev2/top.gbr";
+  const rows = [gridRow("  • Build output for this revision: " + head), gridRow("    " + tail)];
+  expect(terminalRow(rows[0]).endColumn).toBe(72);
+  expect(terminalRow(rows[1]).breakWidth).toBe(tail.length);
+  expect(clickRows(head, ...rows).paths).toEqual([head + tail, head]);
+  const clicked = "rev2/top.gbr";
+  expect(clickRows(clicked, ...rows).paths).toEqual([head + tail, "/work/" + clicked]);
+  expect(clickRows(clicked, rows[0], "    --" + clicked).paths).toEqual(["/work/" + clicked]);
+  expect(clickRows(clicked, rows[0], "    -" + clicked + "x").paths).toEqual(["/work/" + clicked]);
+});
+
+test("both click directions handle the punctuation Herdr includes or omits", () => {
+  const head = "/Users/alpega/Desktop/etc/herdr-remote-", tail = "download/mod/paths.js";
+  const top = gridRow("  • Updated the generated handler in " + head);
+  const joined = head + tail, local = "/work/" + tail;
+  for (const delimiter of [":", "”", "’"]) {
+    const bottom = gridRow("    " + tail + delimiter + " 설명");
+    expect(clickRows(tail, top, bottom).paths).toEqual([joined, local]);
+    expect(clickRows(head, top, bottom).paths).toEqual([joined, head]);
+  }
+  const semicolon = gridRow("    " + tail + "; 설명");
+  expect(clickRows(tail + ";", top, semicolon).paths).toEqual([joined + ";", joined, local + ";", local]);
+  expect(clickRows(head, top, semicolon).paths).toEqual([joined, head]);
+  const diagnostic = gridRow("    " + tail + ":12: error");
+  expect(clickRows(head, top, diagnostic).paths).toEqual([joined + ":12", joined, head]);
+  expect(clickRows(tail + ":12", top, diagnostic).paths).toEqual([joined + ":12", joined, local + ":12", local]);
+  expect(clickRows(tail, top, "    " + tail + "x").paths).toEqual(["/work/" + tail]);
 });
 
 test("folder prefixes and incomplete fragments offer actions for their plausible targets", () => {
@@ -415,7 +444,7 @@ test("the link handler reads the clicked viewport, the alternate screen tail, or
     [null, [[0, 1], [172, 128]]],
   ]) {
     const reads = [];
-    host = { panes: () => [{ pane: "other", scroll: { offset: 999, len: 28 } }, ...(pane ? [pane] : [])],
+    runtime.host = { panes: () => [{ pane: "other", scroll: { offset: 999, len: 28 } }, ...(pane ? [pane] : [])],
       terminalRows: (terminal, from, count) => { expect(terminal).toBe(source.terminal); reads.push([from, count]); return page; },
       openOverlay: spec => { popup = spec; } };
     expect(handleLink({ source, link })).toBe("handled");
@@ -425,16 +454,16 @@ test("the link handler reads the clicked viewport, the alternate screen tail, or
     expect(popup.props.presentation).toEqual({ title: "top.gbr", folder: false, ambiguous: true });
   }
   const commands = [];
-  host.props = () => ({ overlay: "link" });
-  host.panes = () => [{ pane: source.pane }];
-  host.run = (name, args) => commands.push({ name, args });
-  host.closeOverlay = () => {};
+  runtime.host.props = () => ({ overlay: "link" });
+  runtime.host.panes = () => [{ pane: source.pane }];
+  runtime.host.run = (name, args) => commands.push({ name, args });
+  runtime.host.closeOverlay = () => {};
   const { default: View } = await import("../mod/main.js");
   const view = Object.assign(new View(), popup.props);
   view.browseFolder();
   expect(commands[0].args.props).toMatchObject({ paths: popup.props.paths, browseFileParent: true });
   for (const unavailable of [() => null, () => { throw Error("no attached view"); }]) {
-    host.terminalRows = unavailable;
+    runtime.host.terminalRows = unavailable;
     expect(handleLink({ source, link })).toBe("handled");
     expect(popup.props.paths).toEqual([link.raw]);
   }
@@ -489,7 +518,7 @@ test("a tall viewport includes the last visible wrap and excludes matching rows 
   const history = Array(300).fill(gridRow(""));
   history.splice(289, 4, upper, gridRow("    visible.gbr"), upper, gridRow("    offscreen.gbr"));
   let popup;
-  host = {
+  runtime.host = {
     panes: () => [{ pane: "p1", scroll: { offset: 91, len: 200 } }],
     terminalRows: (_id, from, count) => ({ total: history.length, rows: history.slice(from, from + count) }),
     openOverlay: spec => { popup = spec; },

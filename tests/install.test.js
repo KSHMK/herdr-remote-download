@@ -199,6 +199,12 @@ test.skipIf(!powershell)("PowerShell stages, verifies, rolls back and recognizes
     const configured = join(customDir, "herdr-core.exe"), standard = join(standardDir, "hc.exe");
     for (const file of [configured, standard]) writeFileSync(file, "core", { mode: 0o755 });
     const settings = join(app, "settings.json");
+    writeFileSync(settings, "{broken");
+    const unreadable = run(args);
+    expect(unreadable.exitCode).toBe(3);
+    expect(unreadable.stdout.toString()).toContain("Mod files are installed");
+    expect(unreadable.stdout.toString()).toContain("settings.json");
+    expect(existsSync(join(dest, "files.py"))).toBe(true);
     writeFileSync(settings, JSON.stringify({ core: configured }));
     const explicit = run(args);
     expect(explicit.exitCode).toBe(0);
@@ -222,6 +228,16 @@ test.skipIf(!powershell)("PowerShell stages, verifies, rolls back and recognizes
     }
     expect(run([], { HERDR_APP_HOME: app }).exitCode).toBe(0);
     expect(existsSync(join(dest, "keep"))).toBe(false);
+    command("python", '[ "$1" = --version ] || exit 9; echo "Python 3.11.4"',
+      'if not "%~1"=="--version" exit /b 9\r\necho Python 3.11.4');
+    for (const [version, status] of [["Python 3.12.0", 1], ["Python 3.7.9", 0]]) {
+      command("py", 'echo "' + version + '"; exit ' + status, 'echo ' + version + '\r\nexit /b ' + status);
+      const fallback = run(args);
+      expect(fallback.exitCode).toBe(0);
+      expect(fallback.stdout.toString()).toContain("OK python (Python 3.11.4)");
+    }
+    rmSync(join(bin, windows ? "py.cmd" : "py"));
+    expect(run(args).stdout.toString()).toContain("OK python (Python 3.11.4)");
     expect(run(["-Uninstall", ...args]).exitCode).toBe(0);
     mkdirSync(dest); writeFileSync(join(dest, "other"), "keep");
     expect(run(args).exitCode).toBe(1);
@@ -301,7 +317,7 @@ test.skipIf(!powershell || process.platform === "win32")("PowerShell selects the
     rmSync(join(bin, "wsl.exe"));
     expect(install().exitCode).toBe(3);
     writeFileSync(settings, "{bad");
-    expect(install().exitCode).toBe(1);
+    expect(install().exitCode).toBe(3);
     writeFileSync(settings, "{}");
     writeFileSync(join(bin, "python"), '#!/bin/sh\necho "Python 3.7.9"\n', { mode: 0o755 });
     const missing = install();
