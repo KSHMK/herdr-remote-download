@@ -6,6 +6,7 @@ import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { resolveClick, resolvePath, terminalRow } from "../mod/paths.js";
+import { runtime } from "./mod-host.js";
 import { pathKey } from "./env.js";
 
 const helper = fileURLToPath(new URL("../mod/files.py", import.meta.url));
@@ -282,4 +283,71 @@ test("desktop openers receive a single literal filename on macOS, Linux and the 
 test("disk helper regression suite", () => {
   const result = Bun.spawnSync([python, "-B", fileURLToPath(new URL("./disk_test.py", import.meta.url)), "-v"], { env });
   if (result.exitCode !== 0) throw Error(result.stderr.toString());
+});
+
+test("Windows probes py -3 before a file operation and falls back only for an unusable launcher", async () => {
+  const { fileAction } = await import("../mod/helper.js");
+  const paths = ["/srv/one file.txt"];
+  const script = "C:/Herdr/mods/remote-download/files.py";
+  for (const [probe, command] of [
+    [Error("cannot run py: missing executable"), "python"],
+    [{ code: 1, stdout: "", stderr: "No suitable Python runtime found" }, "python"],
+    [{ code: 0, stdout: "Python 3.7.9\r\n" }, "python"],
+    [{ code: 0, stdout: "Python 3.8.0\r\n" }, "py"],
+  ]) {
+    const calls = [];
+    runtime.host = {
+      window: () => ({ platform: "windows" }), settings: () => ({}), appHome: () => "C:/Herdr",
+      exec: async (name, args) => {
+        calls.push([name, args]);
+        if (args.includes("--version")) {
+          if (probe instanceof Error) throw probe;
+          return probe;
+        }
+        return { code: 0, stdout: JSON.stringify({ path: paths[0] }) };
+      }
+    };
+    expect(await fileAction("resolve", "work", paths)).toEqual({ path: paths[0] });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual(["py", ["-3", "--version"]]);
+    expect(calls[1][0]).toBe(command);
+    expect(calls[1][1].slice(0, -1)).toEqual(command === "py" ? ["-3", script] : [script]);
+    expect(JSON.parse(calls[1][1].at(-1))).toMatchObject({ action: "resolve", machine: "work", paths });
+  }
+});
+
+test("Windows reports a real files.py error without repeating the transfer under python", async () => {
+  const { fileAction } = await import("../mod/helper.js");
+  const calls = [];
+  runtime.host = {
+    window: () => ({ platform: "windows" }), settings: () => ({}), appHome: () => "C:/Herdr",
+    exec: async (name, args) => {
+      calls.push([name, ...args.slice(0, 2)]);
+      if (args.includes("--version")) return { code: 0, stdout: "Python 3.12.1" };
+      return { code: 1, stderr: "Remote read failed" };
+    }
+  };
+  await expect(fileAction("save", "work", ["/report.pdf"], { folder: "C:/Downloads" })).rejects.toThrow("Remote read failed");
+  expect(calls).toEqual([["py", "-3", "--version"], ["py", "-3", "C:/Herdr/mods/remote-download/files.py"]]);
+});
+
+test("Copy limits resolution to 15 seconds across hosts while downloads keep their full timeout", async () => {
+  const { fileAction } = await import("../mod/helper.js");
+  for (const [platform, wsl] of [["macos", false], ["windows", false], ["windows", true]]) {
+    const calls = [];
+    runtime.host = {
+      window: () => ({ platform }), settings: () => ({ wsl }), appHome: () => "/test",
+      exec: async (_name, args, options) => {
+        calls.push(options?.timeout);
+        if (args.includes("--version")) return { code: 0, stdout: "Python 3.12.0" };
+        return { code: 0, stdout: '{"path":"/file.txt"}' };
+      }
+    };
+    await fileAction("resolve", "work", ["/file.txt"]);
+    expect(calls[0]).toBe(15000);
+    expect(calls.at(-1)).toBeGreaterThan(0);
+    expect(calls.at(-1)).toBeLessThanOrEqual(15000);
+    await fileAction("save", "work", ["/file.txt"], { folder: "/download" });
+    expect(calls.at(-1)).toBe(600000);
+  }
 });

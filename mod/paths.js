@@ -14,14 +14,14 @@ const endings = ["에서부터", "에서는", "에서도", "으로는", "으로�
   "에서", "으로", "까지", "부터", "에", "은", "는", "이", "가", "을", "를", "로", "의", "와", "과", "도", "만"];
 const coordinate = /(?::[1-9]\d*(?::[1-9]\d*|-L?[1-9]\d*)?|#L[1-9]\d*(?:-L?[1-9]\d*)?)$/;
 
-function withoutPeriod(path) {
+function withoutPunctuation(path) {
   if (path === "." || path === "/." || path === "\\." || /(?:^|[\\/])\.\.$/.test(path)) return path;
-  return path.endsWith(".") ? path.slice(0, -1) : path;
+  return /[.;]$/.test(path) && path.length > 1 ? path.slice(0, -1) : path;
 }
 
 function addSpellings(path, candidates) {
   function add(stem) {
-    const bare = withoutPeriod(stem);
+    const bare = withoutPunctuation(stem);
     const clean = bare.replace(coordinate, "") || bare;
     candidates.add(stem);
     candidates.add(bare);
@@ -30,7 +30,7 @@ function addSpellings(path, candidates) {
   }
 
   const cleanPath = add(path);
-  const bare = withoutPeriod(path);
+  const bare = withoutPunctuation(path);
   const run = /[가-힣]+$/.exec(bare);
   if (!run) return cleanPath;
 
@@ -111,7 +111,7 @@ function rowBody(text) {
 
 function continuation(body) {
   if (/^(?:[•*›❯▸-]|\d+[.)])(?:\s|$)|^[─━]{3}/.test(body)) return "";
-  return rowEnd(body.match(/^\S+/)?.[0] || "");
+  return rowEnd(body.match(/^\S+/)?.[0] || "").replace(/[:;]+$/, "");
 }
 
 export function terminalRow({ cells, wrapped }) {
@@ -122,7 +122,7 @@ export function terminalRow({ cells, wrapped }) {
   const contentEnd = border < 0 ? visible.length : visible.slice(0, border).trimEnd().length;
   const tokenStart = text.match(leftGutter)?.[0].length || 0;
   const token = continuation(rowBody(text));
-  const firstPart = token.match(/^[^-]*-?/)[0];
+  const firstPart = token.match(/^-?[^-]*-?/)[0];
   let width = 0, endColumn = 0, borderColumn = null, breakWidth = 0, offset = 0;
   for (const cell of cells) {
     const columns = cell.wide ? 2 : 1;
@@ -184,7 +184,9 @@ function wrapsAt(rows, i, fragment, lastWord) {
   const before = end.length - fragment.length;
   // A rooted link can include spaces. Its last word may occupy a whole indented row.
   const atEnd = start === lastWord || (end.endsWith(fragment) && (before === 0 || !/[\w./~-]/.test(end[before - 1])));
-  const atStart = start.startsWith(fragment) && (!start[fragment.length] || /[\s)\]},"'`]/.test(start[fragment.length]));
+  // Herdr can start the second link just after a leading hyphen.
+  const first = start.startsWith("-" + fragment) ? "-" + fragment : fragment;
+  const atStart = start.startsWith(first) && (!start[first.length] || /[\s)\]},:;"'`”’]/.test(start[first.length]));
   if (!atEnd && !atStart) return [];
   const heads = atStart ? preceding(rows, i) : [""];
   const tails = atEnd ? following(rows, i, fragment) : [{ suffix: "", clear: true }];
@@ -192,8 +194,9 @@ function wrapsAt(rows, i, fragment, lastWord) {
   for (const head of heads) {
     for (const { suffix, clear } of tails) {
       if (!head && !suffix) continue;
-      options.push({ spelling: head + fragment + suffix,
-        clear: clear && (!head || clearJoin(head, fragment, rows[i - 1].wrapped)) });
+      const part = head ? first : fragment;
+      options.push({ spelling: head + part + suffix,
+        clear: clear && (!head || clearJoin(head, part, rows[i - 1].wrapped)) });
     }
   }
   return options.sort((a, b) => b.spelling.length - a.spelling.length);

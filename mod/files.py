@@ -102,8 +102,8 @@ class Source:
         self.paths = paths
         self.deadline = time.monotonic() + 570
 
-    def remote(self, script, extra=(), output=subprocess.PIPE, paths=None):
-        seconds = min(120, int(self.deadline - time.monotonic()))
+    def remote(self, script, extra=(), output=subprocess.PIPE, paths=None, *, timeout=None):
+        seconds = min(timeout or 120, int(self.deadline - time.monotonic()))
         if seconds < 1:
             raise OSError("Download timed out")
         cli = shutil.which("hc") or shutil.which("herdr-core")
@@ -112,7 +112,7 @@ class Source:
         paths = self.paths if paths is None else paths
         args = [cli, "exec", "--on=" + self.machine, "--timeout", str(seconds), "--",
                 "sh", "-c", SELECT + script, "remote-download", str(len(paths)), *paths, *extra]
-        result = subprocess.run(args, stdout=output, stderr=subprocess.PIPE, timeout=seconds + 5)
+        result = subprocess.run(args, stdout=output, stderr=subprocess.PIPE, timeout=seconds if timeout else seconds + 5)
         if result.returncode:
             raise OSError(result.stderr.decode("utf-8", "replace").strip() or "Remote read failed")
         return result.stdout
@@ -124,7 +124,7 @@ class Source:
     def resolve(self):
         if self.machine:
             script = 'if [ -f "$p" ] || [ -d "$p" ]; then printf "%s" "$p"; else echo "File or folder not found: $p" >&2; exit 1; fi'
-            return os.fsdecode(self.remote(script))
+            return os.fsdecode(self.remote(script, timeout=10))
         path = self.local()
         if not (path.is_file() or path.is_dir()):
             raise OSError("File or folder not found: " + str(path))
