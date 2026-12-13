@@ -57,11 +57,14 @@ Open a personal layout. Herdr auto-enrolls a new handler the first time it sees 
 
 When a TUI wraps a path across lines, Herdr may underline only the first line. Clicking checks the adjacent terminal rows for the full path and falls back to the clicked text.
 
+- **Preview in Herdr** opens a draggable image viewer. Choose **Refresh** after regenerating a plot, or press Esc to close the viewer. For a pasted image path, choose **Preview** in the palette’s path dialog.
 - **Open locally** fetches a fresh copy into a cache keyed by machine and remote path. The notification includes the cached path. Remote copies receive a macOS quarantine attribute or Windows Internet Zone marker when the filesystem supports it.
 - **Save to folder…** opens the native folder picker. If a name exists, the new file gets a suffix such as `report (1).pdf`. The toast includes its actual path. **Copy remote path** copies the resolved file or folder path. Escape or clicking outside dismisses the popup.
 - **Download or open a remote file…** in the palette accepts absolute paths, relative paths, `~/`, `$HOME/`, `$PWD/` and `file://` URIs. From a local pane, select a connected machine. A URI uses the selected machine even when its hostname differs from the core alias. Herdr tries the literal filename first, then checks spellings without a sentence period, Korean prose ending, or line reference such as `:12:5` or `#L5-12`. For example, `prototype-plan.md에` can open `prototype-plan.md`.
 - **Browse folder** opens a clicked directory such as `./hardware/out/fab/` or `/srv/project/out/fab/에` in the Remote Files Browser on that machine.
-- **Remote Files Browser** opens beside the focused terminal and follows its working directory. Navigate directories, preview UTF-8 text up to 256 KiB, or use the Open and Save buttons on a row or in its preview. Binary and larger files display a file card. For a full-width browser or a terminal embedded in a layout, choose **Browse terminal folder** in the path dialog to open a tab.
+- **Remote Files Browser** opens beside the focused terminal and follows its working directory. Click an image to preview it inline and choose **Pop out** to keep it beside your terminal. The browser also previews UTF-8 text up to 256 KiB. Other files show a size card. Open and Save are available on rows and in previews. For a full-width browser or a terminal embedded in a layout, choose **Browse terminal folder** in the path dialog to open a tab.
+
+Image previews support PNG, JPEG, WebP, GIF, BMP, TIFF, ICO and SVG up to 16 MiB. Herdr keeps up to 20 previews under `data/remote-download/` in the app home and automatically prunes older versions.
 
 ## Transfer behavior
 
@@ -69,7 +72,7 @@ Each transfer runs in its own floating Herdr window. You can return to the termi
 
 The Python helper streams `hc exec` output to a temporary file in the destination folder in reads of up to 2 MiB. A growing log copies up to its size at the start of the transfer. The helper checks the file identity and byte counts and rejects a replaced or shortened source. After syncing the copy it reserves an unused destination name and atomically replaces that reservation. On Unix the published file uses the user's umask. Filenames that cannot be represented in Herdr's UTF-8 browser are skipped and counted.
 
-Cache files live under `herdr-remote-download` in `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux/WSL, and `%LOCALAPPDATA%` on native Windows. Uninstalling the mod leaves saved files and the cache in place. Remove that cache directory to reclaim space.
+The **Open locally** cache lives under `herdr-remote-download` in `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux/WSL, and `%LOCALAPPDATA%` on native Windows. Uninstalling preserves saved files and both caches. To reclaim space, delete the **Open locally** cache and the preview images under `<appHome>/data/remote-download/`.
 
 ## Troubleshooting
 

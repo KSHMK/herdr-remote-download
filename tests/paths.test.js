@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { runtime } from "./mod-host.js";
 import { gridRow } from "./terminal-rows.js";
-import { fileTitle, linkInfo, resolveClick, resolvePath, sourceFolder, terminalRow } from "../mod/paths.js";
+import { fileTitle, isImagePath, linkInfo, resolveClick, resolvePath, sourceFolder, terminalRow } from "../mod/paths.js";
 
 test("resolve absolute, relative and home paths on the source machine", () => {
   expect(resolvePath("/a/../b", "/work")).toEqual(["/a/../b"]);
@@ -89,9 +89,9 @@ test("Hangul and mixed basenames keep filename fallbacks in order", () => {
     const raw = root + name;
     const paths = resolvePath(raw, null);
     expect(paths).toEqual([raw, ...alternatives.map(p => root + p)]);
-    expect(linkInfo(paths[0], paths)).toEqual({ title, folder });
+    expect(linkInfo(paths[0], paths)).toEqual({ image: false, title, folder });
   }
-  expect(linkInfo(root + "fab/.", [root + "fab/."])).toEqual({ title: "fab/", folder: true });
+  expect(linkInfo(root + "fab/.", [root + "fab/."])).toEqual({ image: false, title: "fab/", folder: true });
   for (const raw of [".", "/.", "..", "/.."]) {
     expect(resolvePath(raw, "/work")).toEqual([raw.startsWith("/") ? raw : "/work/" + raw]);
     expect(fileTitle(raw)).toBe(raw.split("/").pop());
@@ -113,12 +113,12 @@ test("rooted link spans try whole spellings before successively shorter whitespa
   ]) {
     const paths = resolvePath(expected[0], null);
     expect(paths).toEqual(expected);
-    expect(linkInfo(paths[0], paths)).toEqual({ title, folder: isFolder });
+    expect(linkInfo(paths[0], paths)).toEqual({ image: false, title, folder: isFolder });
   }
   for (const [prefix, anchored] of [["./", "/work/./"], ["~/", "~/"], ["$HOME/", "~/"], ["$PWD/", "/work/"]]) {
     const paths = resolvePath(prefix + "fab/에 저장했습니다", "/work");
     expect(paths).toEqual(["fab/에 저장했습니다", "fab/에", "fab/"].map(p => anchored + p));
-    expect(linkInfo(paths[0], paths)).toEqual({ title: "fab/", folder: true });
+    expect(linkInfo(paths[0], paths)).toEqual({ image: false, title: "fab/", folder: true });
   }
   const exact = resolvePath("file:///work/my%20report.pdf%EC%97%90", null);
   expect(exact).toEqual([spaced + "에"]);
@@ -343,7 +343,7 @@ test("folder prefixes and incomplete fragments offer actions for their plausible
   ]) {
     const click = clickRows(raw, gridRow("  • The build wrote the production Gerber files into " + raw, width), gridRow("    " + tail, width));
     expect(click.paths).toEqual([raw + tail, raw]);
-    expect(click.presentation).toEqual({ title, folder, ambiguous });
+    expect(click.presentation).toEqual({ image: false, title, folder, ambiguous });
   }
 });
 
@@ -353,7 +353,7 @@ test("three-line paths support clicks above, below and in the middle", () => {
   expect(clickRows(head, ...rows).paths).toEqual([head + mid + tail, head + mid, head]);
   expect(clickRows(mid, ...rows).paths).toEqual([head + mid + tail, head + mid, "/work/" + mid + tail, "/work/" + mid]);
   expect(clickRows(tail, ...rows).paths).toEqual([head + mid + tail, "/work/" + mid + tail, "/work/" + tail]);
-  expect(clickRows(head, ...rows).presentation).toEqual({ title: "top.gbr", folder: false, ambiguous: true });
+  expect(clickRows(head, ...rows).presentation).toEqual({ image: false, title: "top.gbr", folder: false, ambiguous: true });
   const bare = "release-candidate-board-production-";
   const bareRows = [rows[0], gridRow("    " + bare, 40), gridRow("    version.gbr", 40)];
   expect(clickRows("version.gbr", ...bareRows).paths).toEqual([head + bare + "version.gbr", "/work/version.gbr"]);
@@ -406,7 +406,7 @@ test("a prose continuation does not replace a complete filename in the popup", (
   for (const line of ["next sentence", "설명입니다"]) {
     const click = clickRows("docs/plan.md", "  • See docs/plan.md", "    " + line);
     expect(click.paths).toEqual(["/work/docs/plan.md"]);
-    expect(click.presentation).toEqual({ title: "plan.md", folder: false });
+    expect(click.presentation).toEqual({ image: false, title: "plan.md", folder: false });
   }
   const click = clickRows("/work/part-", "│ /work/part- │", "  report.md", "  next sentence");
   expect(click.presentation.title).toBe("part-report.md");
@@ -451,7 +451,7 @@ test("the link handler reads the clicked viewport, the alternate screen tail, or
     expect(reads).toEqual(expected);
     expect(popup.props.paths).toEqual(["/srv/경로/top.gbr", "/srv/경로/"]);
     expect(popup.height).toBeGreaterThan(152);
-    expect(popup.props.presentation).toEqual({ title: "top.gbr", folder: false, ambiguous: true });
+    expect(popup.props.presentation).toEqual({ image: false, title: "top.gbr", folder: false, ambiguous: true });
   }
   const commands = [];
   runtime.host.props = () => ({ overlay: "link" });
@@ -480,7 +480,7 @@ test("short 80-column shell commands and prose leave both clicked spellings alon
     const original = raw === folder ? folder : "/work/docs/plan.md";
     const click = clickRows(raw, first, second);
     expect(click.paths).toEqual([original]);
-    expect(click.presentation).toEqual(raw === folder ? { title: "out/", folder: true } : { title: "plan.md", folder: false });
+    expect(click.presentation).toEqual(raw === folder ? { image: false, title: "out/", folder: true } : { image: false, title: "plan.md", folder: false });
     expect(clickRows(word, first, second).paths).toEqual(["/work/" + word]);
   }
 });
@@ -525,4 +525,37 @@ test("a tall viewport includes the last visible wrap and excludes matching rows 
   };
   expect(handleLink({ source, link: { kind: "file", raw } })).toBe("handled");
   expect(popup.props.paths).toEqual(["/out/visible.gbr", "/out/"]);
+});
+
+test("image recognition follows the cleaned link, with exact URIs and folder boundaries", () => {
+  for (const file of ["chart.PNG", "a.jpg", "a.JPEG", "a.WebP", "a.gif", "a.bmp", "a.TIF", "a.tiff", "a.ico", "a.SVG",
+    "plot.png에", "plot.png.", "plot.png:12", "/build/plot.png에 저장했습니다.", "file:///photo%2Epng"]) {
+    expect(isImagePath(file)).toBe(true);
+    expect(resolveClick(file, "/srv").presentation.image).toBe(true);
+  }
+  for (const other of ["photo.heic", "photo.avif", "photo.png/", "/out.png/에", "plot.png.txt", "docs", "image.svgz"]) {
+    expect(isImagePath(other)).toBe(false);
+    expect(resolveClick(other, "/srv").presentation.image).toBe(false);
+  }
+  const raw = "/out/chart-";
+  const wrapped = clickRows(raw, "│ Output " + raw + "  │", "│   final.png에 있습니다.");
+  expect(wrapped.presentation).toEqual({ title: "chart-final.png", image: true, folder: false, ambiguous: false });
+  expect(wrapped.paths).toEqual(["/out/chart-final.png에", "/out/chart-final.png", raw]);
+});
+
+test("popup caps cover folder, file, image and ambiguous image actions", async () => {
+  const { handleLink } = await import("../mod/link.js");
+  const source = { machine: "work", terminal: "work/t1" };
+  for (const [raw, next, height, image] of [["/out/", "", 124, false], ["/one.txt", "", 152, false],
+    ["/one.png에", "", 184, true], ["/out/", "top.png", 216, true]]) {
+    let popup;
+    runtime.host = {
+      panes: () => [{ terminal: source.terminal, scroll: { offset: 0, len: 20 } }],
+      terminalRows: () => ({ rows: [gridRow("│ " + raw + " │"), gridRow("│ " + next)] }),
+      openOverlay: spec => { popup = spec; }
+    };
+    handleLink({ source, link: { kind: "file", raw } });
+    expect(popup.height).toBe(height);
+    expect(popup.props.presentation.image).toBe(image);
+  }
 });

@@ -1,17 +1,23 @@
-import { View, div } from "gpui-kit";
+import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, Editor, EditorState, Input, InputState } from "gpui-base";
 import { checking, closeOverlay, focused, machines, notify, openOverlay, panes, pickFolder, props, run, spaces, theme } from "herdr";
 import { fileAction } from "./helper.js";
-import { fileTitle, linkInfo, resolvePath, sourceFolder } from "./paths.js";
+import { fileTitle, isImagePath, linkInfo, resolvePath, sourceFolder } from "./paths.js";
 
 function button(id, label, activate, primary = false) {
   const t = theme();
   return h_flex().id(id).h(28).flex_none().px(8).items_center().rounded(5)
     .bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
-    .text_size(12).cursor_pointer().hover(s => s.opacity(0.8)).on_click((_e, cx) => activate(cx)).child(label);
+    .text_size(12).cursor_pointer().hover(s => s.opacity(0.8))
+    .on_click((_e, cx) => activate(cx)).child(label);
 }
 
 function caption(text) { return div().text_size(12).text_color(theme().muted).child(text); }
+function formatSize(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KiB";
+  return (bytes / (1024 * 1024)).toFixed(1) + " MiB";
+}
 function leaf(path) { return path.split(/[\\/]/).pop() || path; }
 function parent(path) {
   const stripped = path.replace(/[\\/]+$/, "");
@@ -65,7 +71,9 @@ export default class RemoteDownload extends View {
     this.focus = cx.focus_handle();
     this.focus.focus();
     this.rows = [];
-    if (this.mode === "browser") {
+    if (this.mode === "image") {
+      this.show(this.paths, cx);
+    } else if (this.mode === "browser") {
       this.browseFileParent = p.browseFileParent;
       if (p.paths?.length) this.sourcePane = null;
       else if (!p.cwd) this.sourcePane = origin.pane;
@@ -104,11 +112,16 @@ export default class RemoteDownload extends View {
       }
     } catch (error) { this.error = error.message; cx.notify(); return; }
     const overlay = props()?.overlay;
-    // A popup loses its tasks on dismissal. Each transfer gets its own window until its result is posted.
-    openOverlay({ mod: "remote-download", kind: "window", width: 320, height: 58,
-      props: { mode: "transfer", machine: this.machine, action, paths,
-        literalPath: this.literalPath, presentation: this.mode === "link" ? this.presentation : null } });
-    if (overlay && this.mode !== "browser") closeOverlay(overlay);
+    const target = { machine: this.machine, paths, literalPath: this.literalPath, presentation: this.presentation };
+    if (action === "image") {
+      openOverlay({ mod: "remote-download", kind: "window", width: 760, height: 560,
+        props: { ...target, mode: "image" } });
+    } else {
+      // The popup loses its tasks on dismissal, so the transfer owns its result.
+      openOverlay({ mod: "remote-download", kind: "window", width: 320, height: 58,
+        props: { ...target, mode: "transfer", action } });
+    }
+    if (overlay && (this.mode === "link" || this.mode === "dialog")) closeOverlay(overlay);
   }
 
   browseFolder() {
@@ -142,28 +155,28 @@ export default class RemoteDownload extends View {
     });
   }
 
-  show(path, cx) {
+  show(paths, cx) {
     const id = ++this.request;
-    this.file = path; this.error = null; this.preview = null;
+    this.file = paths[0]; this.error = null; this.preview = null;
     this.editor?.release(); this.editor = null;
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const result = await fileAction("preview", this.machine, [path]);
+        const result = await fileAction("preview", this.machine, paths);
         if (id !== this.request) return;
         this.preview = result;
-        if (result.kind === "text") {
-          this.editor = EditorState.new({ value: result.text, readonly: true, language: leaf(path).split(".").pop() });
+        if (this.mode === "browser" && result.kind === "text") {
+          this.editor = EditorState.new({ value: result.text, readonly: true, language: leaf(result.path).split(".").pop() });
         }
       } catch (error) { if (id === this.request) this.error = String(error); }
       finally { if (id === this.request) cx.notify(); }
     });
   }
 
-  actions(id, paths) {
+  actions(id, paths, makeButton = button) {
     return h_flex().flex_none().gap(5)
-      .child(button(id + "-open", "Open locally", cx => this.transfer("open", paths, cx)))
-      .child(button(id + "-save", "Save to folder…", cx => this.transfer("save", paths, cx)));
+      .child(makeButton(id + "-open", "Open locally", cx => this.transfer("open", paths, cx)))
+      .child(makeButton(id + "-save", "Save to folder…", cx => this.transfer("save", paths, cx)));
   }
 
   linkView(cx) {
@@ -171,8 +184,9 @@ export default class RemoteDownload extends View {
     if (!paths.length) return v_flex().p(10).gap(8).child(caption(this.error)).child(button("dismiss", "Dismiss", () => closeOverlay(props().overlay)));
     const item = (id, text, action) => div().id(id).w_full().h(29).px(8).rounded(5).cursor_pointer()
       .hover(s => s.bg(t.hover)).on_click((_e, cx) => action(cx)).child(text);
-    const { title, folder, ambiguous } = this.presentation || linkInfo(paths[0], paths);
+    const { title, folder, ambiguous, image: canPreview } = this.presentation || linkInfo(paths[0], paths);
     return v_flex().size_full().p(6).bg(t.popover).child(div().px(8).pb(5).truncate().text_ellipsis_middle().text_color(t.muted).child(title))
+      .when(canPreview, el => el.child(item("image", "Preview in Herdr", cx => this.transfer("image", paths, cx))))
       .when(!folder || ambiguous, el => el.child(item("open", "Open locally", cx => this.transfer("open", paths, cx)))
         .child(item("save", "Save to folder…", cx => this.transfer("save", paths, cx))))
       .when(folder || ambiguous, el => el.child(item("browse", "Browse folder", () => this.browseFolder())))
@@ -197,10 +211,54 @@ export default class RemoteDownload extends View {
       .child(caption("Folder · " + (this.cwd || "~")))
       .child(this.input ? Input.new(this.input).h(34).px(8).rounded(5).bg(t.background).border_1().border_color(t.input)
         : div().h(34).child(caption("File path")))
-      .child(h_flex().gap(6).child(button("open", "Open locally", cx => this.transfer("open", null, cx), true))
+      .child(h_flex().gap(6).flex_wrap()
+        .when(isImagePath(this.input?.value()), el => el.child(button("image", "Preview", cx => this.transfer("image", null, cx))))
+        .child(button("open", "Open locally", cx => this.transfer("open", null, cx), true))
         .child(button("save", "Save to folder…", cx => this.transfer("save", null, cx)))
         .child(button("browse", "Browse terminal folder", browse)))
       .when(Boolean(this.error), el => el.child(caption(this.error)));
+  }
+
+  previewBody() {
+    if (this.error) return div().p(14).child(caption(this.error));
+    const preview = this.preview;
+    if (!preview) return div().p(14).child(caption("Loading preview…"));
+    if (preview.kind === "image") {
+      return div().flex_1().min_h(0).min_w(0).p(12).overflow_hidden().flex().items_center().justify_center()
+        .child(image(preview.assetPath).size_full());
+    }
+    let message = this.mode === "image" || isImagePath(this.file) ? "Unable to display this image" : "Binary file";
+    if (preview.reason === "dimensions") {
+      message = "Image dimensions exceed the in-app preview limit";
+    } else if (preview.kind === "large") {
+      message = preview.limit ? "Exceeds the 16 MiB image preview limit" : "Exceeds the 256 KiB text preview limit";
+    }
+    return v_flex().m(12).p(14).gap(6).rounded(7).border_1().border_color(theme().border)
+      .when(this.mode === "browser", el => el.child(div().font_semibold().truncate().text_ellipsis_middle().child(leaf(this.file))))
+      .child(caption(this.mode === "image" ? message : message + " · " + formatSize(preview.size)));
+  }
+
+  imageView() {
+    const t = theme(), preview = this.preview;
+    const title = preview?.path ? fileTitle(preview.path, [preview.path]) :
+      this.presentation?.title || fileTitle(this.paths[0], this.paths);
+    const metadata = [this.machine || "Local"];
+    if (preview?.width && preview.height) metadata.push(preview.width + " × " + preview.height);
+    if (preview) metadata.push(formatSize(preview.size));
+    // Only the floating window drags on mouse-down. Its buttons must take focus themselves.
+    const viewerButton = (id, label, activate) => button(id, label, activate)
+      .on_mouse_down("left", (_e, cx) => {
+        cx.stop_propagation();
+        this.focus.focus();
+      });
+    const header = h_flex().h(60).flex_none().items_center().gap(6).px(12).bg(t.popover).border_b(1).border_color(t.border)
+      .child(v_flex().flex_1().min_w(0).gap(3)
+        .child(div().font_semibold().truncate().text_ellipsis_middle().child(title))
+        .child(caption(metadata.join(" · ")).truncate()))
+      .child(viewerButton("refresh", "Refresh", cx => this.show(this.paths, cx)))
+      .child(this.actions("image", preview?.path ? [preview.path] : this.paths, viewerButton))
+      .child(viewerButton("close", "×", () => closeOverlay(props().overlay)));
+    return v_flex().size_full().min_h(0).bg(t.background).child(header).child(this.previewBody());
   }
 
   browserView() {
@@ -208,21 +266,18 @@ export default class RemoteDownload extends View {
     const header = h_flex().flex_none().h(40).px(10).gap(8).items_center().border_b(1).border_color(t.border)
       .child(button("back", this.file ? "Back" : "Up", cx => this.list([this.file ? this.cwd : parent(this.cwd)], cx)))
       .child(div().flex_1().min_w(0).truncate().text_ellipsis_middle().child(this.file || this.cwd))
+      .when(this.preview?.kind === "image", el => el.child(button("pop-out", "Pop out", cx =>
+        this.transfer("image", [this.preview.path], cx))))
       .child(this.file ? this.actions("preview", [this.file]) : button("reload", "Refresh", cx => this.list(this.folderPaths, cx)));
     const page = v_flex().size_full().min_h(0).bg(t.background).child(header);
-    if (this.error) page.child(div().px(10).py(5).child(caption(this.error)));
     if (this.file) {
-      if (this.editor) return page.child(Editor.new(this.editor).flex_1().min_h(0));
-      if (!this.preview) return page.when(!this.error, el => el.child(div().p(12).child(caption("Loading preview…"))));
-      return page.child(v_flex().m(12).p(14).gap(6).rounded(7).border_1().border_color(t.border)
-        .child(div().font_semibold().child(leaf(this.file)))
-        .child(caption((this.preview.kind === "large" ? "Exceeds the 256 KiB text preview limit" : "Binary file")
-          + " · " + this.preview.size + " bytes")));
+      return page.child(this.editor ? Editor.new(this.editor).flex_1().min_h(0) : this.previewBody());
     }
+    if (this.error) page.child(div().px(10).py(5).child(caption(this.error)));
     const rows = this.rows.map((row, i) => {
       const path = this.cwd.replace(/[\\/]$/, "") + "/" + row.name;
       const name = h_flex().id("entry-" + i).flex_1().min_w(0).h(32).items_center().cursor_pointer()
-        .on_click((_e, cx) => row.dir ? this.list([path], cx) : this.show(path, cx))
+        .on_click((_e, cx) => row.dir ? this.list([path], cx) : this.show([path], cx))
         .child(div().truncate().child(row.name + (row.dir ? "/" : "")));
       return h_flex().id("row-" + i).px(7).gap(6).items_center().rounded(5).hover(s => s.bg(t.hover))
         .child(name).when(!row.dir, el => el.child(this.actions("file-" + i, [path])));
@@ -253,6 +308,7 @@ export default class RemoteDownload extends View {
         if (e.key === "escape" && props()?.overlay) { closeOverlay(props().overlay); cx.stop_propagation(); }
         else if (e.key === "escape" && this.file) { this.list([this.cwd], cx); cx.stop_propagation(); }
       })
-      .child(this.mode === "link" ? this.linkView(cx) : this.mode === "browser" ? this.browserView() : this.dialogView());
+      .child(this.mode === "image" ? this.imageView() :
+        this.mode === "link" ? this.linkView(cx) : this.mode === "browser" ? this.browserView() : this.dialogView());
   }
 }

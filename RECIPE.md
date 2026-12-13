@@ -8,7 +8,9 @@ When a remote command prints the path to a report, Cmd-click it in Herdr (Ctrl-c
 
 A compact popup opens at the pointer. The filename appears in muted text above **Open locally**, **Save to folder…** and **Copy remote path**. Long names shorten in the middle so the extension stays visible. A directory link such as `/srv/project/out/fab/에` offers **Browse folder** and **Copy remote path**.
 
-The **Remote Files Browser** opens beside the focused terminal and follows its folder. File rows and the preview header both offer Open and Save. UTF-8 text up to 256 KiB opens in a read-only preview. Binary and larger files show a card with their size.
+For an image, **Preview in Herdr** opens a draggable viewer. Choose **Refresh** to see a regenerated plot. The palette’s path dialog offers **Preview** for pasted image paths.
+
+The **Remote Files Browser** opens beside the focused terminal and follows its folder. File rows and the preview header both offer Open and Save. UTF-8 text up to 256 KiB opens in a read-only preview. Images appear inline with a **Pop out** button. Other files show a size card.
 
 ## How it behaves
 
@@ -20,9 +22,11 @@ Each download gets a small floating window showing the action and filename. You 
 
 ## Built from
 
-`mod.json` registers the terminal link handler and palette entries. `link.js` passes local links to Herdr and opens the remote popup with `openOverlay`. `main.js` renders the popup, path dialog, browser and transfer window. The transfer uses `pickFolder` for saves and `notify` for the result.
+`mod.json` registers the terminal link handler and palette entries. `link.js` passes local links to Herdr and opens the remote popup with `openOverlay`. `main.js` renders the popup, path dialog, browser, image viewer and transfer window. The transfer uses `pickFolder` for saves and `notify` for the result.
 
 The mod calls a Python helper through `herdr.exec`. The helper reads the remote file through `hc exec` in chunks of up to 2 MiB, writes a temporary file in the destination folder, then publishes the completed copy.
+
+Herdr’s `image()` displays PNG, JPEG, WebP, GIF, BMP, TIFF, ICO and SVG files up to 16 MiB. The helper caches up to 20 previews in `data/remote-download/` under the app home and prunes older files automatically.
 
 ## Watch out
 
@@ -36,4 +40,5 @@ Herdr auto-enrolls new link handlers on personal layouts. For a shipped layout, 
 
 - Clicking a PDF path in a remote pane opens the popup, and **Open locally** displays the PDF on the client.
 - Saving `report.pdf` twice to an empty folder leaves the first copy intact and creates `report (1).pdf`. Each notification names the copy just saved.
-- In the browser, a small text file shows its contents and a binary file shows its size. Both can be saved from the preview.
+- A plot opens inline, pops out and updates on **Refresh** after regeneration.
+- In the browser, a small text file shows its contents and an archive shows its size. Both can be saved from the preview.
