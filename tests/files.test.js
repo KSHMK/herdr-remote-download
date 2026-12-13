@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { gridRow } from "./terminal-rows.js";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { statSync, truncateSync, utimesSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -18,7 +18,7 @@ const env = { ...process.env, HOME: join(root, "home"), XDG_STATE_HOME: join(roo
   HERDR_APP_HOME: join(root, "app"), [pathKey]: bin + delimiter + process.env.PATH };
 for (const key of ["HC_SOCKET", "HC_TERMINAL_ID", "HC_SESSION"]) delete env[key];
 const python = process.platform === "win32" ? (Bun.which("python") || "python3") : "python3";
-const call = (action, paths, options = {}, extraEnv = {}) => Bun.spawnSync([python, helper, JSON.stringify({ action, paths, ...options })],
+const call = (action, paths, options = {}, extraEnv = {}) => Bun.spawnSync([python, helper, JSON.stringify({ action, paths, appHome: env.HERDR_APP_HOME, ...options })],
   { env: { ...env, ...extraEnv }, cwd: root });
 const value = result => {
   if (result.exitCode !== 0) throw Error(result.stderr.toString());
@@ -159,6 +159,39 @@ test("wrapped paths download and browse before trying the original file or direc
   checkWrappedLinks(join(root, "local wraps"), call);
 }, 30000);
 
+function checkImagePreview(base, action) {
+  mkdirSync(base, { recursive: true });
+  const path = join(base, "Plot.PNG");
+  const black = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=", "base64");
+  const white = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP4/x8AAwAB//wl3FEAAAAASUVORK5CYII=", "base64");
+  const preview = () => value(action("preview", [path + "에", path]));
+  writeFileSync(path, black);
+  utimesSync(path, 1700000000, 1700000000.125);
+  const first = preview();
+  expect(first).toMatchObject({ kind: "image", width: 1, height: 1, size: black.length, path });
+  expect(first.assetPath).toMatch(/^data\/remote-download\/[a-f0-9]{32}-68-\d+\.png$/);
+  const cached = join(env.HERDR_APP_HOME, first.assetPath);
+  expect(readFileSync(cached)).toEqual(black);
+  utimesSync(cached, 1700000000, 1700000000);
+  expect(preview()).toEqual(first);
+  expect(statSync(cached).mtimeMs).toBe(1700000000000);
+
+  writeFileSync(path, white);
+  utimesSync(path, 1700000000, 1700000000.875);
+  const updated = preview();
+  expect(updated.assetPath).not.toBe(first.assetPath);
+  expect(readFileSync(join(env.HERDR_APP_HOME, updated.assetPath))).toEqual(white);
+  writeFileSync(path, "a renamed text file");
+  expect(preview().kind).toBe("binary");
+  truncateSync(path, 16 * 1024 * 1024 + 1);
+  expect(preview()).toMatchObject({ kind: "large", limit: 16777216, size: 16777217 });
+  expect(readdirSync(dirname(cached)).some(name => name.endsWith(".part"))).toBe(false);
+}
+
+test("the preview helper publishes and refreshes image assets under the supplied app home", () => {
+  checkImagePreview(join(root, "local images"), call);
+}, 30000);
+
 test.skipIf(process.platform === "win32" || !Bun.which("hc"))("real relayed hc transfers >8 MiB, resolves literal names, and cleans up failures", () => {
   const hc = Bun.which("hc"), local = "test-rd-" + process.pid, peer = "test-rp-" + process.pid;
   const core = (session, args) => {
@@ -174,6 +207,7 @@ test.skipIf(process.platform === "win32" || !Bun.which("hc"))("real relayed hc t
     core(local, ["machine", "add", "--name", "peer", "--temp", "--session", peer, "--via", "sh -c"]);
     checkKoreanLinks(join(root, "remote links"), remote);
     checkWrappedLinks(join(root, "remote wraps"), remote);
+    checkImagePreview(join(root, "remote images"), remote);
     const name = "-rf ' ; \u0060touch INJECTED\u0060 $(touch INJECTED) .bin";
     const payload = Buffer.alloc(9 * 1024 * 1024 + 317);
     for (let i = 0; i < payload.length; i++) payload[i] = i & 255;

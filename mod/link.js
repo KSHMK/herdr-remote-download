@@ -1,5 +1,5 @@
 import * as herdr from "herdr";
-import { resolveClick, terminalRow } from "./paths.js";
+import { linkInfo, resolveClick, terminalRow } from "./paths.js";
 
 function viewport(source) {
   if (!source.terminal || typeof herdr.terminalRows !== "function") return [];
@@ -32,10 +32,12 @@ export function handleLink({ link, source }) {
   if (!source.machine || link.kind !== "file") return "pass";
   let result = { paths: [] }, error;
   try {
-    result = link.path ? { paths: [link.path] } : resolveClick(link.raw, source.cwd, /^file:/i.test(link.raw) ? [] : viewport(source));
+    result = link.path ? { paths: [link.path], presentation: linkInfo(link.path, [link.path]) } : resolveClick(link.raw, source.cwd, /^file:/i.test(link.raw) ? [] : viewport(source));
   } catch (cause) { error = String(cause); }
+  const info = result.presentation;
+  const rows = (info?.ambiguous ? 4 : info?.folder ? 2 : 3) + (info?.image ? 1 : 0);
   herdr.openOverlay({ mod: "remote-download", kind: "popup", at: "pointer", width: 300,
-    height: result.presentation?.ambiguous ? 184 : 152,
+    height: { 2: 124, 3: 152, 4: 184, 5: 216 }[rows],
     props: { mode: "link", machine: source.machine, sourcePane: source.pane, ...result, error: error || null } });
   return "handled";
 }

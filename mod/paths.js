@@ -92,7 +92,17 @@ export function linkInfo(path, candidates) {
   const name = (leaf + (folder ? "/" : "")).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
   const chars = Array.from(name);
   const title = chars.length <= 32 ? name : chars.slice(0, 13).join("") + "…" + chars.slice(-18).join("");
-  return { title, folder };
+  const image = !folder && /\.(?:png|jpe?g|webp|gif|bmp|tiff?|ico|svg)$/i.test(display);
+  return { title, folder, image };
+}
+
+export function isImagePath(path) {
+  if (!path) return false;
+  if (!/^file:/i.test(path)) return linkInfo(path).image;
+  try {
+    const paths = resolvePath(path);
+    return linkInfo(paths[0], paths).image;
+  } catch { return false; }
 }
 
 const maxCandidates = 24;

@@ -1,7 +1,9 @@
+import base64
 import importlib.util
 import os
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -11,6 +13,9 @@ from unittest.mock import MagicMock, patch
 spec = importlib.util.spec_from_file_location("files", Path(__file__).resolve().parents[1] / "mod/files.py")
 files = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(files)
+
+
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
 
 class ShellSource(files.Source):
@@ -34,6 +39,183 @@ class DiskTests(unittest.TestCase):
         self.path.write_bytes(b"0123456789abcdefg")
         self.dest = self.root / "save"
         self.dest.mkdir()
+
+    def image_source(self, name="Chart.PNG"):
+        self.image = self.root / name
+        self.image.write_bytes(PNG)
+        return files.Source(None, [str(self.image)])
+
+    def test_versioned_images_reuse_and_invalidate_on_size_or_subsecond_mtime(self):
+        source = self.image_source()
+        home = str(self.root / "Herdr")
+        first = source.preview(home, False)
+        self.assertEqual((first["kind"], first["width"], first["height"]), ("image", 1, 1))
+        self.assertRegex(first["assetPath"], r"^data/remote-download/[a-f0-9]{32}-68-\d+\.png$")
+        cached = Path(home) / first["assetPath"]
+        self.assertEqual(cached.read_bytes(), PNG)
+        with patch.object(source, "copy", side_effect=AssertionError("cached image downloaded twice")):
+            self.assertEqual(source.preview(home, False), first)
+        stamp = self.image.stat().st_mtime_ns + 100_000_000
+        os.utime(self.image, ns=(stamp, stamp))
+        second = source.preview(home, False)
+        self.assertNotEqual(first["assetPath"], second["assetPath"])
+        self.image.write_bytes(PNG + b"\0")
+        os.utime(self.image, ns=(stamp, stamp))
+        third = source.preview(home, False)
+        self.assertNotEqual(second["assetPath"], third["assetPath"])
+        self.assertEqual((Path(home) / third["assetPath"]).read_bytes(), PNG + b"\0")
+
+    def test_image_limit_and_unsupported_formats_avoid_download(self):
+        source = self.image_source()
+        with self.image.open("r+b") as stream:
+            stream.truncate(files.IMAGE_LIMIT + 1)
+        with patch.object(source, "copy", side_effect=AssertionError("unexpected download")):
+            self.assertEqual(source.preview(str(self.root), False), {
+                "kind": "large", "limit": 16777216, "size": 16777217, "path": str(self.image)})
+        self.assertFalse((self.root / "data").exists())
+        with self.image.open("r+b") as stream:
+            stream.truncate(files.IMAGE_LIMIT)
+        self.assertEqual(source.preview(str(self.root), False)["kind"], "image")
+        for ext in ("heic", "avif"):
+            other = self.image_source("photo." + ext)
+            self.assertEqual(other.preview(str(self.root), False)["kind"], "binary")
+        folder = self.root / "folder.png"
+        folder.mkdir()
+        with self.assertRaises(IsADirectoryError):
+            files.Source(None, [str(folder)]).preview(str(self.root), False)
+
+    def test_preview_rejects_fake_images_and_cleans_up_failed_copies(self):
+        source = self.image_source("fake.png")
+        directory = self.root / "data" / "remote-download"
+        self.image.write_bytes(b"plain text")
+        self.assertEqual(source.preview(str(self.root), False)["kind"], "binary")
+        self.assertEqual(list(directory.iterdir()), [])
+        self.image.write_bytes(PNG)
+        with patch.object(source, "copy", side_effect=OSError("lost connection")), self.assertRaises(OSError):
+            source.preview(str(self.root), False)
+        self.assertEqual(list(directory.iterdir()), [])
+        result = source.preview(str(self.root), False)
+        cached = self.root / result["assetPath"]
+        cached.write_bytes(b"x" * len(PNG))
+        self.assertEqual(source.preview(str(self.root), False), result)
+        self.assertEqual(cached.read_bytes(), PNG)
+
+    def test_decoded_image_limit_on_download_and_cache_hit(self):
+        source = self.image_source()
+        home = str(self.root)
+        # Header-only check: the boundary fits, one more column exceeds 512 MiB RGBA.
+        self.image.write_bytes(PNG[:16] + struct.pack(">II", 16384, 8192) + PNG[24:])
+        cached = self.root / source.preview(home, False)["assetPath"]
+        huge = PNG[:16] + struct.pack(">II", 16385, 8192) + PNG[24:]
+        cached.write_bytes(huge)
+        with patch.object(source, "copy", side_effect=AssertionError("cache hit copied again")):
+            result = source.preview(home, False)
+        self.assertEqual((result["kind"], result["reason"]), ("binary", "dimensions"))
+        self.assertFalse(cached.exists())
+        self.image.write_bytes(huge)
+        result = source.preview(home, False)
+        self.assertEqual((result["kind"], result["reason"]), ("binary", "dimensions"))
+        self.assertEqual(list(cached.parent.iterdir()), [])
+
+    def test_preview_pruning_removes_only_stale_regular_preview_parts(self):
+        directory = files.preview_folder(str(self.root), False)
+        current = directory / "current.png"
+        current.write_bytes(PNG)
+        for name in (".preview-stale.part", "tmpabcdef12.part", "unrelated.part", ".preview-fresh.part"):
+            item = directory / name
+            item.write_bytes(b"partial")
+            stamp = 6401 if name == ".preview-fresh.part" else 6399
+            os.utime(item, (stamp, stamp))
+        (directory / ".preview-folder.part").mkdir()
+        with patch.object(files.time, "time", return_value=10000):
+            files.prune_images(current)
+        self.assertEqual({p.name for p in directory.iterdir()}, {
+            "current.png", "unrelated.part", ".preview-fresh.part", ".preview-folder.part"})
+
+    @unittest.skipIf(os.name == "nt", "symlink creation can require privileges")
+    def test_preview_pruning_skips_stale_symlinks(self):
+        directory = files.preview_folder(str(self.root), False)
+        link = directory / ".preview-link.part"
+        link.symlink_to(self.path)
+        with patch.object(files.time, "time", return_value=link.lstat().st_mtime + 7200):
+            files.prune_images(directory / "current.png")
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(self.path.is_file())
+
+    def test_remote_stat_bad_timestamps_become_readable_errors(self):
+        source = files.Source("peer", ["/plot.png"])
+        for times in (b"not-a-time 1", b"1 NaN", b"Infinity 1", b"1 invalid"):
+            with self.subTest(times=times), patch.object(source, "remote", return_value=b"/plot.png\x0068 1 2 " + times):
+                with self.assertRaisesRegex(ValueError, "Invalid remote file timestamp"):
+                    source.info()
+
+    def test_image_pruning_spares_current_preview_state_and_partial_files(self):
+        directory = files.preview_folder(str(self.root), False)
+        for name in ("store.json", "unrelated.png", "active.part"):
+            (directory / name).write_bytes(b"keep")
+        for index in range(25):
+            item = directory / f"{index:032x}-68-1.png"
+            item.write_bytes(PNG)
+            os.utime(item, (index + 100, index + 100))
+        current = directory / f"{0:032x}-68-1.png"
+        files.prune_images(current)
+        self.assertTrue(current.exists())
+        self.assertEqual(sum(bool(files.PREVIEW_NAME.fullmatch(p.name)) for p in directory.iterdir()), 20)
+        self.assertFalse((directory / f"{5:032x}-68-1.png").exists())
+        for name in ("store.json", "unrelated.png", "active.part"):
+            self.assertEqual((directory / name).read_bytes(), b"keep")
+
+    @unittest.skipIf(os.name == "nt", "symlink creation can require privileges")
+    def test_image_cache_rejects_redirected_directories_and_files(self):
+        source = self.image_source()
+        data = self.root / "data"
+        data.mkdir()
+        directory = data / "remote-download"
+        directory.symlink_to(self.dest, target_is_directory=True)
+        with self.assertRaises(OSError):
+            source.preview(str(self.root), False)
+        self.assertEqual(list(self.dest.iterdir()), [])
+        directory.unlink()
+        asset = self.root / source.preview(str(self.root), False)["assetPath"]
+        asset.unlink()
+        asset.symlink_to(self.image)
+        with self.assertRaises(OSError):
+            source.preview(str(self.root), False)
+        self.assertEqual(self.image.read_bytes(), PNG)
+
+    def test_preview_translates_windows_app_home_for_wsl(self):
+        source = self.image_source()
+        with patch.object(files, "wslpath", return_value=str(self.root)) as translate:
+            result = source.preview(r"C:\Users\tester\Herdr", True)
+            translate.assert_called_once_with("-u", r"C:\Users\tester\Herdr")
+            self.assertEqual((self.root / result["assetPath"]).read_bytes(), PNG)
+            self.assertNotIn("\\", result["assetPath"])
+
+    def test_image_headers_and_dimensions(self):
+        size = (321, 123)
+        wh = struct.pack("<HH", *size)
+        bmp = b"BM" + bytes(12) + struct.pack("<Iii", 40, 321, -123) + bytes(28)
+        jpeg = b"\xff\xd8\xff\xe0\0\x04ab\xff\xc2\0\x0b\x08" + struct.pack(">HH", 123, 321) + bytes(4)
+        webp = b"RIFF" + bytes(4) + b"WEBP"
+        for ext, data in [
+            ("gif", b"GIF89a" + wh + bytes(3)),
+            ("bmp", bmp), ("bmp", b"BM" + bytes(12) + struct.pack("<I", 12) + wh + bytes(4)),
+            ("jpeg", jpeg), ("jpg", jpeg),
+            ("webp", webp + b"VP8 " + bytes(7) + b"\x9d\x01\x2a" + wh),
+            ("webp", webp + b"VP8L" + bytes(4) + b"\x2f" + struct.pack("<I", 320 | (122 << 14))),
+            ("webp", webp + b"VP8X" + bytes(8) + b"\x40\x01\0\x7a\0\0")
+        ]:
+            with self.subTest(ext=ext, prefix=data[:16]):
+                self.assertEqual(files.image_dimensions(data, ext), size)
+                self.assertIsNone(files.image_dimensions(data[:8], ext))
+        for ext, data in [("tif", b"II*\0" + bytes(4)), ("tiff", b"MM\0*" + bytes(4)),
+                          ("ico", b"\0\0\1\0\1\0" + bytes(16)),
+                          ("svg", b'<?xml version="1.0"?><!-- chart --><svg xmlns="http://www.w3.org/2000/svg"><g/></svg>')]:
+            self.assertEqual(files.image_dimensions(data, ext), ())
+        for data in (b"<html><svg/></html>", b"<svg", b"<svgfake/>"):
+            self.assertIsNone(files.image_dimensions(data, "svg"))
+        for ext in files.IMAGE_EXTENSIONS:
+            self.assertIsNone(files.image_dimensions(b"not an image", ext))
 
     def test_copy_resolve_limits_both_relay_and_subprocess_to_ten_seconds(self):
         source = files.Source("peer", ["/file.txt"])

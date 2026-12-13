@@ -1,4 +1,5 @@
 """Disk-side file operations for the Herdr view. stdout carries one JSON result."""
+from decimal import Decimal, DecimalException
 import hashlib
 import json
 import os
@@ -7,16 +8,24 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
 import uuid
+from xml.parsers import expat
 
 CHUNK = 2 * 1024 * 1024
 PREVIEW = 256 * 1024
 MAX_ROWS = 500
+IMAGE_LIMIT = 16 * 1024 * 1024
+DECODED_LIMIT = 512 * 1024 * 1024
+# Also recognize the original tempfile.mkstemp names in this preview directory.
+PREVIEW_PART = re.compile(r"(?:\.preview-[a-zA-Z0-9_-]+|tmp[a-z0-9_]{8})\.part")
+IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "ico", "svg")
+PREVIEW_NAME = re.compile(r"[0-9a-f]{32}-\d+--?\d+\.(?:" + "|".join(IMAGE_EXTENSIONS) + ")")
 
 # All variable data is argv. Both the GNU and BSD stat formats follow symlinks.
 SELECT = r'''
@@ -40,7 +49,8 @@ REGULAR = (
 )
 INFO = r'''
 printf '%s\0' "$p"
-stat -Lc '%s %d %i %Y %Z' "$p" 2>/dev/null || stat -Lf '%z %d %i %m %c' "$p"
+export LC_ALL=C
+stat -Lc '%s %d %i %.9Y %.9Z' "$p" 2>/dev/null || stat -Lf '%z %d %i %.9Fm %.9Fc' "$p"
 '''
 READ_RANGE = r'''
 exec 3<"$p"
@@ -133,10 +143,14 @@ class Source:
     def info(self):
         if self.machine:
             path, meta = self.remote(REGULAR + INFO).split(b"\0", 1)
-            fields = tuple(map(int, meta.split()))
+            fields = meta.decode("ascii").split()
             if len(fields) != 5:
                 raise OSError("Invalid remote file metadata")
-            return os.fsdecode(path), fields
+            try:
+                times = tuple(int(Decimal(value) * 1_000_000_000) for value in fields[3:])
+            except (DecimalException, ValueError, OverflowError) as exc:
+                raise ValueError("Invalid remote file timestamp") from exc
+            return os.fsdecode(path), (*map(int, fields[:3]), *times)
         path = self.local()
         info = path.stat()
         if stat.S_ISDIR(info.st_mode):
@@ -168,8 +182,13 @@ class Source:
         return {"path": path, "entries": visible, "skipped": min(MAX_ROWS, len(entries)) - len(visible),
                 "limited": len(entries) > MAX_ROWS}
 
-    def preview(self):
+    def preview(self, app_home, wsl):
         path, info = self.info()
+        ext = os.path.splitext(path)[1][1:].lower()
+        if ext in IMAGE_EXTENSIONS:
+            return image_preview(self, path, info, ext, app_home, wsl)
+        if ext in ("heic", "heif", "avif"):
+            return {"path": path, "size": info[0], "kind": "binary"}
         result = {"path": path, "size": info[0]}
         if info[0] > PREVIEW:
             return dict(result, kind="large")
@@ -215,6 +234,10 @@ class Source:
             raise OSError("Source changed or the download was incomplete. Try again.")
 
 
+def cache_key(machine, path):
+    return hashlib.sha256(json.dumps([machine, path], ensure_ascii=True).encode()).hexdigest()
+
+
 def cache_folder(machine, path):
     if os.name == "nt":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
@@ -222,14 +245,163 @@ def cache_folder(machine, path):
         base = Path.home() / "Library/Caches"
     else:
         base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    key = hashlib.sha256(json.dumps([machine, path], ensure_ascii=True).encode()).hexdigest()
-    folder = base / "herdr-remote-download" / key
+    return private_folder(base, "herdr-remote-download", cache_key(machine, path))
+
+
+def private_folder(base, group, name):
+    folder = base / group / name
     base.mkdir(parents=True, exist_ok=True)
     for directory in (folder.parent, folder):
         directory.mkdir(mode=0o700, exist_ok=True)
         if directory.is_symlink() or not directory.is_dir():
             raise OSError("Invalid cache directory: " + str(directory))
     return folder
+
+
+def image_dimensions(data, ext):
+    """Check the format header. Return None for invalid data, () when dimensions are unknown."""
+    def dimensions(width, height):
+        return (width, height) if width > 0 and height > 0 else None
+
+    if ext == "png" and data.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") and len(data) >= 33:
+        return dimensions(*struct.unpack_from(">II", data, 16))
+    if ext == "gif" and data.startswith((b"GIF87a", b"GIF89a")) and len(data) >= 13:
+        return dimensions(*struct.unpack_from("<HH", data, 6))
+    if ext == "bmp" and data.startswith(b"BM") and len(data) >= 26:
+        dib = struct.unpack_from("<I", data, 14)[0]
+        if dib == 12:
+            return dimensions(*struct.unpack_from("<HH", data, 18))
+        if dib >= 40 and len(data) >= 14 + dib:
+            width, height = struct.unpack_from("<ii", data, 18)
+            return dimensions(width, abs(height))
+    if ext == "webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        chunk = data[12:16]
+        if chunk == b"VP8X" and len(data) >= 30:
+            return dimensions(1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little"))
+        if chunk == b"VP8L" and data[20:21] == b"\x2f" and len(data) >= 25:
+            bits = struct.unpack_from("<I", data, 21)[0]
+            return dimensions(1 + (bits & 0x3fff), 1 + ((bits >> 14) & 0x3fff))
+        if chunk == b"VP8 " and data[23:26] == b"\x9d\x01\x2a" and len(data) >= 30:
+            width, height = struct.unpack_from("<HH", data, 26)
+            return dimensions(width & 0x3fff, height & 0x3fff)
+    if ext in ("jpg", "jpeg") and data.startswith(b"\xff\xd8"):
+        pos = 2
+        while pos + 4 <= len(data) and data[pos] == 0xff:
+            pos += 1
+            marker = data[pos]
+            if marker == 0xff:
+                continue
+            if marker in (0xda, 0xd9):
+                break
+            pos += 1
+            length = struct.unpack_from(">H", data, pos)[0]
+            if length < 2 or pos + length > len(data):
+                break
+            if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc) and length >= 8:
+                height, width = struct.unpack_from(">HH", data, pos + 3)
+                return dimensions(width, height)
+            pos += length
+    if ext in ("tif", "tiff") and len(data) >= 8 and data.startswith((b"II*\0", b"MM\0*")):
+        return ()
+    if ext == "ico" and len(data) >= 22 and data.startswith(b"\0\0\x01\0") and data[4:6] != b"\0\0":
+        return ()
+    if ext == "svg":
+        parser = expat.ParserCreate(namespace_separator=" ")
+        root = None
+
+        def start(name, _attrs):
+            nonlocal root
+            root = name
+            parser.StartElementHandler = None
+
+        parser.StartElementHandler = start
+        try:
+            parser.Parse(data, True)
+        except expat.ExpatError:
+            return None
+        if root in ("svg", "http://www.w3.org/2000/svg svg"):
+            return ()
+    return None
+
+
+def preview_folder(app_home, wsl):
+    if not app_home:
+        raise ValueError("Missing Herdr app home")
+    base = Path(wslpath("-u", app_home) if wsl and not app_home.startswith("/") else app_home)
+    if not base.is_absolute():
+        raise ValueError("Expected an absolute Herdr app home")
+    return private_folder(base, "data", "remote-download")
+
+
+def prune_images(current):
+    # Herdr also stores the mod's own JSON state here.
+    older = []
+    cutoff = time.time() - 3600
+    for item in current.parent.iterdir():
+        partial = PREVIEW_PART.fullmatch(item.name)
+        if item == current or not (partial or PREVIEW_NAME.fullmatch(item.name)):
+            continue
+        try:
+            info = item.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if partial:
+                if info.st_mtime < cutoff:
+                    item.unlink()
+            else:
+                older.append((info.st_mtime_ns, item))
+        except OSError:
+            continue  # Concurrent cleanup or a file still in use.
+    for _, item in sorted(older, reverse=True)[19:]:
+        try:
+            item.unlink(missing_ok=True)
+        except OSError:
+            pass  # A Windows viewer can still hold the image open.
+
+
+def image_preview(source, path, info, ext, app_home, wsl):
+    size = info[0]
+    result = {"path": path, "size": size}
+    if size > IMAGE_LIMIT:
+        return dict(result, kind="large", limit=IMAGE_LIMIT)
+    directory = preview_folder(app_home, wsl)
+    name = f"{cache_key(source.machine, path)[:32]}-{size}-{info[3]}.{ext}"
+    target = directory / name
+    try:
+        cached = target.lstat()
+    except FileNotFoundError:
+        cached = None
+    if cached and not stat.S_ISREG(cached.st_mode):
+        raise OSError("Invalid preview cache file")
+    dimensions = None
+    if cached:
+        if cached.st_size == size:
+            dimensions = image_dimensions(target.read_bytes(), ext)
+        if dimensions is None:
+            target.unlink(missing_ok=True)
+    part = None
+    try:
+        if dimensions is None:
+            fd, name_on_disk = tempfile.mkstemp(dir=directory, prefix=".preview-", suffix=".part")
+            part = Path(name_on_disk)
+            with os.fdopen(fd, "wb") as out:
+                source.copy(out, path, info)
+            dimensions = image_dimensions(part.read_bytes(), ext)
+            if dimensions is None:
+                return dict(result, kind="binary")
+        if dimensions and dimensions[0] * dimensions[1] * 4 > DECODED_LIMIT:
+            if part is None:
+                target.unlink(missing_ok=True)
+            return dict(result, kind="binary", reason="dimensions")
+        if part is not None:
+            os.replace(part, target)
+    finally:
+        if part is not None:
+            part.unlink(missing_ok=True)
+    prune_images(target)
+    if dimensions:
+        result.update(width=dimensions[0], height=dimensions[1])
+    return dict(result, kind="image", assetPath="data/remote-download/" + name)
 
 
 def publish_new(part, target):
@@ -359,15 +531,15 @@ def open_file(path, wsl):
 def main(request):
     source = Source(request.get("machine"), request["paths"])
     action = request["action"]
+    wsl = request.get("wsl", False)
     if action == "list":
         return source.listing(request.get("browseFileParent", False))
     if action == "preview":
-        return source.preview()
+        return source.preview(request.get("appHome"), wsl)
     if action == "resolve":
         return {"path": source.resolve()}
     if action not in ("save", "open"):
         raise ValueError("Unknown file action")
-    wsl = request.get("wsl", False)
     if action == "save":
         folder = request["folder"]
         # Current Herdr pickers return a guest path in WSL. Accept native

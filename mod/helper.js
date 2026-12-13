@@ -3,8 +3,9 @@ import { appHome, exec, settings, window } from "herdr";
 export async function fileAction(action, machine, paths, { folder, browseFileParent } = {}) {
   const windows = window()?.platform === "windows";
   const wsl = windows && Boolean(settings()?.wsl);
-  const script = appHome() + "/mods/remote-download/files.py";
-  const data = JSON.stringify({ action, machine, paths, folder, browseFileParent, wsl });
+  const home = appHome();
+  const script = home + "/mods/remote-download/files.py";
+  const data = JSON.stringify({ action, machine, paths, folder, browseFileParent, wsl, appHome: home });
   const options = { timeout: action === "resolve" ? 15000 : 600000 };
   let result;
   if (wsl) {
